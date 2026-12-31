@@ -1,0 +1,18 @@
+# Whoever holds the stick forward finds a car, and the two notes wake the first sleeper. More cars come along on the way.
+# Then a strum, which the sleeper answers, a car that is let go, a way back that plays the tune backwards, and a turn.
+world millipede
+seed 7
+
+1    gamepad 1
+30   stick 1 left 0 -1
+1200 press 1 south
+1204 release 1 south
+1500 press 1 west
+1504 release 1 west
+1520 stick 1 left 0 1
+1700 stick 1 left 1 -0.4
+2100 press 1 north
+2104 release 1 north
+2150 stick 1 left 0 0
+2200 holds millipede 36c1ac987ebe4a2ef6a892b1d30be35e
+2200 end

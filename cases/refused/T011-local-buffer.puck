@@ -1,0 +1,6 @@
+module Game
+fn fill() {
+  // says T011
+  var a: [[u8; 2]; 2] = stack([[u8; 2]; 2])
+  a[0][0] = 1
+}

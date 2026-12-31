@@ -1,0 +1,4 @@
+// What `floor` and `round` give has to fit 128 bits, also on its way into 256. Each module is a program of its own, and
+module Rounded3
+// says R007
+fn f(x: fixed64) -> u256 { return floor(x) }

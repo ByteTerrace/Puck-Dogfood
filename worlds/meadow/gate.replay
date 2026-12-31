@@ -1,0 +1,20 @@
+# A dog stands in the left gate and sends back who comes near it, while ways are cut and gates are shut by a storm: a
+# hundred sheep are refused in the pass and walk back out of it.
+world east
+world fell
+world moor
+world rustler
+world warden
+world west
+seed 7
+
+1    gamepad 1
+10   stick 1 left -1 0
+70   stick 1 left 0 0
+4500 holds east 92fbdbb10fc3f81b8f10f3238dde862e
+4500 holds fell 9ee7a9f9c81974bf75ea5090ddcd40e7
+4500 holds moor 187360b3c7d9552c6deb8768cb61ad37
+4500 holds rustler 25f55e3666ada149b0875f3863187a57
+4500 holds warden 3189989b3acd0585b8a2df86e3bcd53f
+4500 holds west 4258fd2c18ebabebf0a86f2e3f43ab70
+4500 end

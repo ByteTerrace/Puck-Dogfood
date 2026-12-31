@@ -1,0 +1,5 @@
+module Refused
+pass rows: compute(3) {
+  // says N005 placeholder "A `kernel` takes only the element index"
+  kernel(i: u32) -> u32 { 3 }
+}

@@ -1,0 +1,5 @@
+module Wrong
+fn mark(name: [u8]) -> u64 {
+  // says T011 placeholder "MulCrc.hash"
+  return hash(name)
+}

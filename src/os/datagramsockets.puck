@@ -1,0 +1,46 @@
+/// Exchanges IPv4 datagrams for the world in front. A headless node can do this too, so sockets are separate from [Os].
+/// [LinuxDatagramSockets] and [WinDatagramSockets] use local UDP sockets. [WebDatagramSockets] uses the page server's
+/// UDP socket through a WebSocket (`spec/web.md` §10).
+///
+/// The tick thread owns one 64-byte `socket` buffer. Zero it before the first call and keep it at the same address
+/// through [close]. As with BSD sockets, bind once, then send and receive without waiting for data or buffer space.
+/// Only [open] needs to look up system functions. No call retains a batch.
+///
+/// [open], [send] and [receive] return a [Udp.Failure] as a `u32`. Return 0 on success, `taken` for a bind conflict,
+/// `refused` for permission denied, `unavailable` for missing UDP support, `unreachable` for no route, `full` for
+/// exhausted buffers and `other` for an unclassified error. Both [send] and [receive] return `closed` without an open
+/// socket. A page can also report `connecting` from [open] and `closed` if it loses the relay.
+///
+/// With networking enabled the node polls before a live tick and follows the world's `datagrams` export afterward
+/// ([Udp.follow]). Even an empty batch can request a port. Port 0 or no export releases it. Replays use recorded input
+/// and skip the network (`spec/input.md` §9). UDP can lose, duplicate or reorder messages. Treat both the sender and
+/// the contents as untrusted.
+interface DatagramSockets platform {
+  /// Closes the previous socket, discards queued datagrams and binds [port] without address reuse. Bind to 127.0.0.1
+  /// for [loopback], or to all local IPv4 addresses otherwise. Loopback selects the local address. It does not filter
+  /// destinations. On the web the local machine is the page server.
+  ///
+  /// A conflicting bind leaves [socket] closed, as does any other failure. A bind to one address need not reserve the
+  /// port on another. Windows can also report `taken` for a reserved port. While a relay request is pending, return
+  /// `connecting`. Repeat [open] with the same arguments to poll it, or change either setting to replace it. No
+  /// datagrams wait for the bind.
+  fn open(host: Host, socket: &[u8; 64], port: u16 in 1.., loopback: bool) -> u32
+  /// Sends the first `count` entries of the [Datagrams.Batch] at [batch] in order, from the bound port. Ignore the
+  /// batch's own `port` and `loopback`. Each entry gives the destination IPv4 address (first octet high), destination
+  /// port in host order and up to 120 bytes. Reject destination port 0 with `invalid_port`. Continue after an error and
+  /// report the last failure. Success means the system or browser accepted the batch, including an empty one. It says
+  /// nothing about delivery.
+  fn send(host: Host, socket: &[u8; 64], batch: ptr) -> u32
+  /// Clears the entire writable [Datagrams.Batch] at [batch], even on a closed socket. Append datagrams in arrival
+  /// order with the sender's address and port in the same form as for [send]. Leave the batch's own `port` and
+  /// `loopback` at zero. A zero-byte datagram counts. Discard anything over 120 bytes in full.
+  ///
+  /// Stop at 16 entries, an empty queue (success), a read failure or 64 attempts ([Udp.reads_most]). Count interrupted
+  /// reads and discarded messages against that limit so a flood cannot stall a tick. Keep earlier entries on failure.
+  /// Unread messages can wait for the next poll.
+  fn receive(host: Host, socket: &[u8; 64], batch: ptr) -> u32
+  /// Releases the socket and any resources acquired by [open], including a pending relay request. Log cleanup errors
+  /// through the host. Closing a zeroed or already closed socket does nothing. On the web the port becomes free when
+  /// the server sees the disconnect.
+  fn close(host: Host, socket: &[u8; 64])
+}

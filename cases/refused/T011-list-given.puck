@@ -1,0 +1,13 @@
+module Pantry
+fn fill(room: &[u32]) { for i in 0..length(room) { room[i] = 1 } }
+fn pair(of: [u32; 2]) -> u32 { return max(of[0], of[1]) }
+fn same(of: [u32]) -> [u32] { return of }
+fn first(of: [T], other: T) -> T where T in any { return of[0] else other }
+// says T011 placeholder "A list cannot supply writable storage"
+fn a() { fill(room = [1, 2]) }
+// says R011 placeholder "3"
+fn b() -> u32 { return pair(of = [1, 2, 3]) }
+// says T011 placeholder "for"
+fn d() -> [u32] { return same(of = [for i in 0..4 { i }]) }
+// says R001 placeholder "`y` may fall outside the range of `u32`"
+fn e(x: u32, y: u64) -> u32 { return first(of = [x, y], other = 3) }

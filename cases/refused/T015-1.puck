@@ -1,0 +1,3 @@
+raw module Wrong
+// says T015 placeholder
+const name: &[u8] = "ferry"

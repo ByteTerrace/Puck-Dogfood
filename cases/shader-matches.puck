@@ -1,0 +1,17 @@
+// A `match` in the middle of an expression of a stage: an operand, a condition and a member of what it gives. Decimals
+// there are of the type `float32`, also those of an `if`.
+module shader_matches
+enum Kind { off on(fixed64) }
+enum Sort { a b c }
+state { kind: Kind = .off sort: Sort = .a size: fixed64 = 1 at: fixed64x2 = fixed64x2(0) }
+pass sky: graphics(screen, clear = (0, 0, 0, 1)) {
+  vertex(i: vertex_index) -> position { (corner(i), 0, 1) }
+  fragment -> color0 {
+    let far = sqrt(2.0float32) * (match shown(kind) { off { 0.0 } on(d) { d } })
+    let step = 1.0 + (match latest(sort) { a { 0.5 } b, c { 1.5 } })
+    let near = 1.0 + (if far > step then 0.5 else 1.5)
+
+    (far, step * near, match latest(sort) { a { 0.25 } b, c { sqrt(0.5float32) } }, 1.0)
+  }
+  draw 3
+}

@@ -1,0 +1,927 @@
+/// `puckc check` on the new compiler: says what is wrong with the sources of some paths, runs their `example`,
+/// `property` and `identity` blocks, and holds the worlds and nodes that they declare against their modules.
+///
+///     puckc check <file or folder>.. [--root <file>] [--each] [--fix] [--update-cases] [--json] [--unjudged] [--one-way]
+///                 [--passes] [--isa upper|both] [--scribble] [--platform web] [--arm64 [<program>]]
+///
+/// With one of the last five all blocks run once more ([Examining.Tries]).
+raw module Reviewing
+import Arenas
+import CommandLines
+import Assembling
+import Casing
+import Checkouts
+import CommandLine
+import Commands
+import Cpu
+import Eaching
+import Emulating
+import Examining
+import Excerpts
+import Expectations
+import Hosting
+import Interners
+import JsonSupplies
+import LineBooks
+import LinkChecks
+import Lists
+import Making
+import Polishing
+import ReaderHosting
+import Rooting
+import Shell
+import Sourcing
+import Supplies
+import Swaps
+import Systems
+import Texts
+import Trapping
+import TrialBooks
+import Verdicts
+import Worldmaking
+
+// The exit codes of the command: something is wrong with the sources, and it was called otherwise than it takes.
+const wrong: u32 = 1
+const misused: u32 = 2
+
+// A fix can bring the next mistake to light, so the files are checked and mended so often at the most. A round mends
+// all that was found, so twenty rounds are far more than mistakes hide behind each other; fixes that undo each other
+// would else go on for ever. Who comes to it is told ([unfinished]).
+const most_rounds: u32 = 20
+
+// What says that the last of [rounds] rounds of fixes still changed a file.
+positional fn unfinished(room: &Supplies.Supply, rounds: u32) -> [u8] {
+  return room.joined([
+    "`--fix` stops after ",
+    room.decimal(rounds),
+    " rounds, and the last one still changed a file. Run it again, or look for fixes that undo each other\n"
+  ])
+}
+
+example {
+  let arena = stack(Arenas.Arena)
+  arena.over(stack([u8; 4096]))
+  let room = stack(Supplies.Supply)
+  room.open(&arena.source)
+  unfinished(&room, 20) == room.joined([
+        "`--fix` stops after 20 rounds, and the last one still changed a file. ",
+        "Run it again, or look for fixes that undo each other\n",
+      ])
+}
+
+// What the words of the command ask.
+struct Asked {
+  each: bool = false
+  fix: bool = false
+  json: bool = false
+  unjudged: bool = false
+  one_way: bool = false
+  update: bool = false
+  root: [u8] = ""
+  worker: [u8] = ""
+  tries: Examining.Tries = Examining.Tries()
+}
+
+/// Does `puckc check` with the words behind its name. Returns the exit code.
+export positional fn check(m: &Shell.Shell, typed: &CommandLines.Parsed) -> u32 {
+  let paths = stack(Lists.List(Shell.Path))
+  Checkouts.put_operands(&m, &typed, 0, &paths)
+  if CommandLines.given(&typed, CommandLine.opt_links) { return LinkChecks.links(&m, paths.used()) }
+  let asked = stack(Asked())
+  put_asked(&m, &typed, &asked)
+  if let code = put_files(&m, &typed, &asked, &paths) { return code }
+  if asked.update { return Casing.update(&m, paths.used(), asked.json, asked.tries) }
+  if asked.each { return Eaching.check(&m, paths.used(), asked.json, asked.tries) }
+  if asked.fix and not fix_all(&m, paths.used(), asked.json, asked.tries) { return misused }
+  return check_paths(&m, asked, paths.used())
+}
+
+// Puts into [asked] what the options of [typed] ask for.
+positional fn put_asked(m: &Shell.Shell, typed: &CommandLines.Parsed, asked: &Asked) {
+  asked.each = CommandLines.given(&typed, CommandLine.opt_each)
+  asked.fix = CommandLines.given(&typed, CommandLine.opt_fix)
+  asked.json = CommandLines.given(&typed, CommandLine.opt_json)
+  asked.unjudged = CommandLines.given(&typed, CommandLine.opt_unjudged)
+  asked.one_way = CommandLines.given(&typed, CommandLine.opt_one_way)
+  asked.update = CommandLines.given(&typed, CommandLine.opt_update_cases)
+  asked.root = CommandLines.value(&typed, CommandLine.opt_root) else ""
+  asked.worker = CommandLines.value(&typed, CommandLine.opt_worker) else ""
+  asked.tries.passes = CommandLines.given(&typed, CommandLine.opt_passes)
+  asked.tries.scribbles = CommandLines.given(&typed, CommandLine.opt_scribble)
+  let isa = CommandLines.value(&typed, CommandLine.opt_isa) else ""
+  asked.tries.both = isa == "both"
+  asked.tries.upper = asked.tries.both or isa == "upper"
+  asked.tries.web = (CommandLines.value(&typed, CommandLine.opt_platform) else "") == "web"
+  asked.tries.arm64 = CommandLines.value(&typed, CommandLine.opt_arm64) else ""
+  // Without a program the reader of `puckc` runs the ARM64 code.
+  asked.tries.reads = CommandLines.given(&typed, CommandLine.opt_arm64) and asked.tries.arm64 == ""
+  asked.tries.least = m.lessens
+}
+
+// Makes of the operands in [paths] the files to check, with what `--worker`, `--root` and `--program` say. Returns the
+// exit code where the command ends here, since it was refused or judged one case as a worker.
+positional fn put_files(
+  m: &Shell.Shell,
+  typed: &CommandLines.Parsed,
+  asked: &Asked,
+  paths: &Lists.List(Shell.Path),
+) -> u32? {
+  if asked.tries.upper and (not Cpu.is_there() or Cpu.isa_level() < 2) {
+    let first: [u8] = "`--isa` runs code of ISA 2, which this processor or its system lacks"
+    return Checkouts.refuse(first = first, second = "", third = "")
+  }
+  if asked.worker != "" {
+    if Casing.takes(&m, asked.worker) { return Casing.judge_file(&m, asked.worker, asked.json, asked.tries) }
+    m.room.push(&paths, Shell.Path(text = asked.worker))
+    asked.each = false
+  }
+  if asked.root != "" {
+    let files = Rooting.files(&m, asked.root, paths.used(), none) else { return wrong }
+    paths.count = 0
+    m.room.push_all(&paths, files)
+  }
+  if CommandLines.given(&typed, CommandLine.opt_program) {
+    let word = CommandLines.value(&typed, CommandLine.opt_program) else ""
+    let which = Systems.program_named(word) else {
+      let _ = Checkouts.refuse(first = "no program of the checkout is called `", second = word, third = "`")
+      return misused
+    }
+    let home = Checkouts.home(&m)
+    if home == "" {
+      let _ = Checkouts.refuse(first = "`--program` needs a checkout, whose program it is", second = "", third = "")
+      return misused
+    }
+    Systems.program(&m, home, which, &paths)
+  }
+  if paths.count == 0 {
+    let _ = Checkouts.refuse(first = "`check` needs a file or directory", second = "", third = "")
+    return misused
+  }
+  return none
+}
+
+// Reads the files of [paths] and checks them, as cases where their comments say what they expect.
+positional fn check_paths(m: &Shell.Shell, asked: Asked, paths: [Shell.Path]) -> u32 {
+  let sources = stack(Lists.List(Assembling.Source))
+  if not Assembling.gather(&m, paths, &sources) { return misused }
+  if not any(for one in sources.used() { one.is_asked }) {
+    let _ = Checkouts.refuse(first = "there is no `.puck` file to check", second = "", third = "")
+    return misused
+  }
+  // Each reading names a file as messages show it, so that what one tells is what the other tells, and what a case says
+  // of it.
+  for k in 0..sources.count {
+    if let one = &sources.used()[k] { one.path = m.shown(one.path) }
+  }
+  var is_case = false
+  for one in sources.used() {
+    if not one.is_asked { continue }
+    let comments = Expectations.comments_of(&m, one.text) else {
+      return Checkouts.refuse(first = Expectations.unread, second = one.path, third = "`")
+    }
+    is_case = is_case or Expectations.speaks(comments)
+  }
+  if is_case {
+    return Casing.together(&m, sources.used(), asked.json, asked.tries)
+  }
+  return check_program(&m, asked, sources.used())
+}
+
+// Checks [sources] as one program with what the cache knows of them, and says what came of it.
+positional fn check_program(m: &Shell.Shell, asked: Asked, sources: [Assembling.Source]) -> u32 {
+  let host = stack(Hosting.Host(place = null, release = null, call = null, enter = null, windows = false))
+  // Where no code can run here the blocks run in the interpreter alone.
+  let coded = Trapping.open_trials(&host)
+  if asked.tries.scribbles and not (coded and not host.in_page and Trapping.can_scribble()) {
+    return Checkouts.refuse(
+      first = "this system keeps something of its own below the stack, or runs no machine code, so `--scribble` shows nothing",
+      second = "",
+      third = "",
+    )
+  }
+  let processor = stack([u32; Trapping.answers])
+  Trapping.words(&host, m.lessens, &processor)
+  let v = stack(Verdicts.Book)
+  Verdicts.open(&m, &v, sources, processor, true, asked.tries.effort)
+  // The usual way comes first, and in front of it the plain one if that is another, since a verdict tells of it.
+  let ways = stack(Lists.List(Examining.Way))
+  // With both ISAs the usual way is the plain one's, as without `--isa`.
+  if (asked.tries.upper and not asked.tries.both) or asked.tries.scribbles { m.room.push(&ways, .plain) }
+  Examining.ways_of(&m.room, asked.tries, &ways)
+  v.asks_all = ways.count > 1
+  let round = stack(Round())
+  let settled = readings(&m, &v, asked, ways.used(), host, &round)
+  var code = if settled.is_done then say_round(&m, &v, asked, round, settled, coded, host.in_page, sources)
+      else Checkouts.refuse(
+        first = "puckc bug: a reading without the cache leaves sources to check",
+        second = "",
+        third = "",
+      )
+  // It is no success where the last reading found nothing either.
+  if not settled.is_settled { code = wrong }
+  if v.faults != 0 { code = wrong }
+  Verdicts.close(&m, &v)
+  return code
+}
+
+// Whether a reading checked all that it had to, and whether that came of what the cache knows.
+struct Settled { is_done: bool = false is_settled: bool = true fell: [u8] = "" }
+
+// Reads until what [v] knows holds still ([most_readings]), and puts into [round] what came of that reading.
+positional fn readings(
+  m: &Shell.Shell,
+  v: &Verdicts.Book,
+  asked: Asked,
+  ways: [Examining.Way],
+  host: Hosting.Host,
+  round: &Round,
+) -> Settled {
+  let came = stack(Settled())
+  for nth in 0..=most_readings {
+    if nth == most_readings {
+      came.is_settled = false
+      came.fell = fallen(&m, &v)
+      Verdicts.forget(&v)
+    }
+    Verdicts.decide(&m, &v)
+    if m.reports_cache { report(&m, &v) }
+    round = Round()
+    if reading(&m, &v, asked, ways, host, &round) {
+      came.is_done = true
+      break
+    }
+  }
+  return came
+}
+
+// Says what the last reading found beside the messages of its sources, and returns its exit code. [coded] says whether
+// code runs here.
+positional fn say_round(
+  m: &Shell.Shell,
+  v: &Verdicts.Book,
+  asked: Asked,
+  round: Round,
+  came: Settled,
+  coded: bool,
+  in_page: bool,
+  sources: [Assembling.Source],
+) -> u32 {
+  var code = round.code
+  // It is told in front of any praise and where that goes, so that nobody reads the praise alone.
+  if not came.is_settled {
+    let first: [u8] = "puckc: puckc bug: what the cache knows does not settle for "
+    let last: [u8] = ", so everything was checked anew without it. Report with these sources\n"
+    tell(m.room.joined([first, came.fell, last]), asked.json)
+  }
+  // What an earlier check could not judge says nothing of one that judged nothing.
+  if not round.is_ended { say_unjudged(&m, &v, asked) }
+  let told = round.more
+  if code == 0 and asked.tries.arm64 != "" {
+    let why = Emulating.wrong(&m, sources, asked.tries.arm64)
+    tell(why, asked.json)
+    if why != "" { code = wrong }
+  }
+  let untried = Examining.untried_words(&m.room, round.untried)
+  let unended = Examining.unended_words(&m.room, round.unended)
+  let seconds = asked.tries.effort.test_seconds
+  let unread = Examining.unread_words(&m.room, told.unread.count, told.unread.at, seconds)
+  if code == 0 and not asked.json {
+    praise(
+      &m,
+      &v,
+      round.ran,
+      coded,
+      in_page,
+      asked.tries,
+      told.cut,
+      untried,
+      unended,
+      unread,
+      round.partial,
+      Casing.unrun_words(&m.room, sources),
+    )
+  } else {
+    if untried != "" { tell(m.room.joined([untried, ".\n"]), asked.json) }
+    if unended != "" { tell(m.room.joined([unended, ".\n"]), asked.json) }
+    if unread != "" { tell(m.room.joined([unread, ".\n"]), asked.json) }
+    if round.partial != "" { tell(m.room.joined([round.partial, ".\n"]), asked.json) }
+    let unpaired = Examining.unpaired_words(&m.room, round.ran.hidden, round.ran.twice)
+    if unpaired != "" { tell(m.room.joined([unpaired, ".\n"]), asked.json) }
+  }
+  // Behind the report, which says how many and why.
+  if asked.one_way and round.apart != "" { tell(round.apart, asked.json) }
+  if told.stays != 0 { tell(Swaps.kept_line(&m.room, told.stays), asked.json) }
+  if told.untaken != "" { tell(Polishing.untaken_words(&m.room, told.untaken), asked.json) }
+  return code
+}
+
+// What a source learns can bring back others that were known ([Verdicts.still_hold]). Those are checked in the second
+// reading, and by then all is known that could bring back more. Where that is wrong one more reading does without the
+// cache, so that who wrote the sources sees what is wrong with them.
+const most_readings: u32 = 3
+
+// The sources that were known and did not stay so in the last reading.
+positional fn fallen(m: &Shell.Shell, v: &Verdicts.Book) -> [u8] {
+  let named = stack(Lists.List([u8]))
+  for at in v.fell.used() {
+    if named.count == most_named { break }
+    m.room.push(&named, if named.count == 0 then "`" else ", `")
+    m.room.push(&named, (v.sources[at] else Assembling.Source()).path)
+    m.room.push(&named, "`")
+  }
+  return m.room.joined([m.room.joined(named.used()), if v.fell.count > most_named then " and others" else ""])
+}
+
+// What came of one reading: the exit code, the blocks that ran, those of them that have no run as machine code, and
+// those that nothing tried to their end.
+struct Round {
+  code: u32 = 0
+  is_ended: bool = false  /// Whether it ended at the syntax ([ends_at_syntax]).
+  ran: Verdicts.Counts = Verdicts.Counts()
+  untried: Examining.Untried = Examining.Untried()
+  unended: Examining.Untried = Examining.Untried()
+  more: More = More()
+  partial: [u8] = ""      /// Which blocks did not run both ways, or in part ([Examining.one_way_words]),
+  apart: [u8] = ""        /// and a line for each of them ([Examining.half_lines]).
+}
+
+// What the ways of a check tell beside what is wrong (`Examining.Told`), in memory of the command.
+struct More { cut: u32 = 0 stays: u32 = 0 untaken: [u8] = "" unread: Examining.Named = Examining.Named() }
+
+// Whether the syntax is wrong in a test of a source of [p]. Then it is told, and that the check ends there. All who name
+// such a source would have to be checked again for a test that nobody else uses, so nothing else is judged until it can
+// be read. The number told is that of the sources asked for, whatever is known of them, so a check says the same with
+// a cache and without.
+positional fn ends_at_syntax(m: &Shell.Shell, v: &Verdicts.Book, p: &Sourcing.Program, json: bool) -> bool {
+  let torn = Sourcing.torn_tests(&p)
+  if torn == "" { return false }
+  Sourcing.end_at_syntax(&p)
+  say(&m, &p, json)
+  let asked = count(for one in v.sources where one.is_asked)
+  let line = m.room.joined([
+    "puckc: the check ended at the syntax, which is wrong in a test of ",
+    torn,
+    ". Of the ",
+    m.room.decimal(asked),
+    if asked == 1 then " source" else " sources",
+    " to check nothing else was judged, and no test ran\n"
+  ])
+  tell(line, json)
+  return true
+}
+
+// Checks the sources that [v] asks for, runs their blocks in each of [ways], says what is wrong with them, and has [v]
+// keep what is right. The ways behind the first one run where that found nothing wrong. Returns `false`, and says
+// nothing, if another one has to be checked with them after all.
+positional fn reading(
+  m: &Shell.Shell,
+  v: &Verdicts.Book,
+  asked: Asked,
+  ways: [Examining.Way],
+  host: Hosting.Host,
+  round: &Round,
+) -> bool {
+  let h = stack(Making.Making)
+  let w = stack(Worldmaking.Maker)
+  if not Making.open(&h, &m.system) or not Worldmaking.open(&w, &m.system) {
+    round.code = Checkouts.refuse(first = "out of memory", second = "", third = "")
+    return true
+  }
+  h.program.effort = asked.tries.effort
+  h.program.lines_known = LineBooks.of(&m)
+  w.program.effort = asked.tries.effort
+  Verdicts.hand_over(&m, &v, &h)
+  if ends_at_syntax(&m, &v, &h.program, asked.json) {
+    round.code = wrong
+    round.is_ended = true
+    Worldmaking.close(&w)
+    Making.close(&h)
+    return true
+  }
+  let steps = asked.tries.effort.test_steps
+  if v.left == 0 {
+    say_halves(&m, &v, &round, named_as(host, ways[0] else .plain), steps)
+    Sourcing.settle(&h.program)
+    say(&m, &h.program, asked.json)
+    Worldmaking.close(&w)
+    Making.close(&h)
+    return true
+  }
+  // The worlds are held against all modules of the command.
+  let has_plans = any(for at in v.plans.used() { Verdicts.how_of(&v, at) == .asked })
+  var holds_still = true
+  let told = stack(Examining.Told)
+  let crew = Commands.deep_crew(&m)
+  let s = stack(Examining.Session)
+  s.known = TrialBooks.of(&m)
+  let has_begun = Examining.begin(&s, &h, crew, &told, host, &m.system, asked.tries, ways)
+  if has_begun { let _ = Examining.go(&s, &h, crew, &told, host, &m.system, ways[0] else .plain) }
+  Verdicts.learns(&m, &v, &h)
+  holds_still = Verdicts.still_hold(&m, &v)
+  add(&m, &round.more, told)
+  Verdicts.take_halves(&m, &v, told.halves.used())
+  say_halves(&m, &v, &round, named_as(host, ways[0] else .plain), steps)
+  for way in (ways[1..] else []) {
+    if not holds_still or not has_begun or h.program.wrong != 0 { break }
+    let found = stack(Examining.Told)
+    let own = stack(host)
+    if way == .reads and not ReaderHosting.open(&own) {
+      Sourcing.complain(
+        &h.program,
+        "puckc",
+        "no block ran as ARM64 code: the reader needs machine code of this processor to run in",
+      )
+      break
+    }
+    let _ = Examining.go(&s, &h, crew, &found, own, &m.system, way)
+    add(&m, &round.more, found)
+    say_partial(&m, &round, told.halves.used(), found.halves.used(), named_as(own, way), steps)
+  }
+  Examining.end(&s, &h)
+  let is_right = has_begun and h.program.wrong == 0
+  // The declarations of worlds and nodes are held against the modules where those are right.
+  var are_held = false
+  var hold = true
+  // Their reading of the same sources begins behind the tests, so that the two are not held beside each other.
+  if holds_still and has_plans and is_right { Assembling.add_all(&m, &w, v.sources) }
+  if holds_still and has_plans and is_right and w.homes.count != 0 {
+    are_held = true
+    hold = Worldmaking.declarations(&w, Commands.deep_crew(&m))
+  }
+  // What is remarked on a world is said by its own reading alone, so it is not kept.
+  let is_silent = not any(for one in w.program.told.used() { not Sourcing.has_told(&h.program, one) })
+  let held_with = if are_held then looked_into(&m, &v, &w) else []
+  keep_all(&m, &v, &h, &told, are_held and hold and is_silent, held_with)
+  if holds_still {
+    say(&m, &h.program, asked.json)
+    if are_held { say_worlds(&m, &h.program, &w.program, asked.json) }
+    if not is_right or not hold { round.code = wrong }
+  }
+  round.ran = Verdicts.Counts(
+    examples = told.examples,
+    properties = told.properties,
+    identities = told.identities,
+    every = told.every,
+    hidden = told.hidden,
+    twice = told.twice,
+    twice_cut = told.twice_cut,
+  )
+  round.untried = told.untried
+  round.unended = told.unended
+  // They lie in memory of the program.
+  told.units = []
+  Worldmaking.close(&w)
+  Making.close(&h)
+  return holds_still
+}
+
+// Says in [round] which blocks did not run both ways, or in part, in [way], the first one: those of the sources that
+// were checked and those that [v] knows of the others, so a source that is known does not read as one that ran whole.
+positional fn say_halves(m: &Shell.Shell, v: &Verdicts.Book, round: &Round, way: Examining.Way, steps: u32) {
+  let halves = Verdicts.all_halves(&m, &v)
+  round.partial = Examining.one_way_words(&m.room, halves, steps)
+  round.apart = Examining.half_lines(&m.room, halves, way)
+}
+
+// Puts behind [Round.partial] which blocks did not run both ways, or in part, in [way], where that is not what [first]
+// says of the first way. The interpreter gives up the same ones for all, and the code of a block takes more stack in one than in another.
+positional fn say_partial(
+  m: &Shell.Shell,
+  round: &Round,
+  first: [Examining.Half],
+  found: [Examining.Half],
+  way: Examining.Way,
+  steps: u32,
+) {
+  round.apart = m.room.joined([round.apart, Examining.half_lines(&m.room, found, way)])
+  let words = Examining.one_way_words(&m.room, Examining.not_said(&m.room, first, found), steps)
+  if words == "" { return }
+  let front: [u8] = if round.partial == "" then "" else ". "
+  round.partial = m.room.joined([round.partial, front, Examining.name_of(way), ": ", words])
+}
+
+// Adds to [to] what one way told of.
+positional fn add(m: &Shell.Shell, to: &More, told: Examining.Told) {
+  to.cut = sat(to.cut + told.cut)
+  // Each way has the passes go over the same calls and functions, so they are not added.
+  to.stays = max(to.stays, told.stays)
+  if to.untaken == "" { to.untaken = m.room.copy(told.untaken) }
+  to.unread.count = sat(to.unread.count + told.unread.count)
+  if to.unread.at == "" { to.unread.at = m.room.copy(told.unread.at) }
+}
+
+// Says what the reading for the worlds in [w] tells, but for what [p] has said by then of the same modules.
+positional fn say_worlds(m: &Shell.Shell, p: &Sourcing.Program, w: &Sourcing.Program, json: bool) {
+  let again = count(for one in w.told.used() where Sourcing.has_told(&p, one))
+  if again == 0 {
+    say(&m, &w, json)
+    return
+  }
+  let left = stack(Lists.List(Sourcing.Told))
+  let text = stack(Lists.List(u8))
+  for one in w.told.used() {
+    if Sourcing.has_told(&p, one) { continue }
+    m.room.push(&left, one)
+    m.room.push_all(&text, one.shown)
+  }
+  let had = w.told
+  let messages = w.messages
+  w.told = left
+  w.messages = text
+  say(&m, &w, json)
+  w.told = had
+  w.messages = messages
+}
+
+// By source whether the declarations of [w] were held with it: each that declares a world or a node, each whose module
+// was read since one of them names it, and all that the reading of these looked into.
+positional fn looked_into(m: &Shell.Shell, v: &Verdicts.Book, w: &Worldmaking.Maker) -> [bool] {
+  let p = &w.program
+  let paths = stack(Interners.Interner)
+  for one in w.declaring.used() { if paths.intern(one.path, &m.room.from) == none { m.room.mark_short() } }
+  let seen: &[bool] = m.room.zeros(p.units.count)
+  for k in 0..p.units.count { if (p.units.get(k) else Sourcing.Unit()).is_along { Sourcing.looked_into(&p, k, seen) } }
+  for k in 0..p.units.count {
+    let is_seen = seen[k] else true
+    if is_seen and paths.intern((p.units.get(k) else Sourcing.Unit()).path, &m.room.from) == none {
+      m.room.mark_short()
+    }
+  }
+  let looked: &[bool] = m.room.zeros(length(v.sources))
+  for at in 0..length(looked) { looked[at] = paths.find((v.sources[at] else Assembling.Source()).path) != none }
+  return if m.lacks() then [] else looked
+}
+
+// Has [v] keep which of the sources that it asked for a check found right, and what was remarked on them. [plans_hold]
+// says that the worlds and nodes were held against their modules, and that nothing was said of any, and [held_with] by
+// source with what.
+positional fn keep_all(
+  m: &Shell.Shell,
+  v: &Verdicts.Book,
+  h: &Making.Making,
+  told: &Examining.Told,
+  plans_hold: bool,
+  held_with: [bool],
+) {
+  let p = &h.program
+  // What was said of no source, as of memory that was not there, can be of any of them.
+  let of_sources = count(for one in p.told.used() where not Sourcing.is_remark(one.said))
+  // A check that is not proved in a module that is only named is told too, and holds for those whose blocks lead there.
+  let is_clear = told.is_whole and p.wrong == (u64(of_sources) + h.unproved.count)
+  for at in 0..u32(min(length(v.sources), greatest(u32) - 1)) {
+    let is_asked = Verdicts.how_of(&v, at) == .asked
+    if not is_asked { continue }
+    let one = v.sources[at] else { break }
+    let facts = v.facts[at] else { break }
+    let made = stack(Verdicts.Counts())
+    let is_faulty = any(for had in p.told.used() { had.path == one.path and not Sourcing.is_remark(had.said) })
+    var is_right = is_clear and not is_faulty
+    if not plans_hold and any(for page in facts.pages { page.is_plan }) { is_right = false }
+    for k in 0..p.units.count {
+      if v.units.get(k) != at { continue }
+      let own = told.units[k] else Examining.Tally()
+      // What is kept says nothing of a block that this processor lacks an instruction for, so the next check would not
+      // either, and the same holds for one that takes secrets and did not run twice. Those that did not run both ways
+      // are kept with it ([Verdicts.Book.halves]).
+      if not Sourcing.is_sound(&p, k) or own.asks or own.untried or own.twice != own.hidden { is_right = false }
+      made.hidden = sat(made.hidden + own.hidden)
+      made.twice = sat(made.twice + own.twice)
+      made.twice_cut = sat(made.twice_cut + own.twice_cut)
+      made.examples = sat(made.examples + own.examples)
+      made.properties = sat(made.properties + own.properties)
+      made.identities = sat(made.identities + own.identities)
+      made.every = sat(made.every + own.every)
+    }
+    Verdicts.keep(&m, &v, &p, at, made, is_right, held_with)
+  }
+}
+
+// So many files that a change has checked again are named in a report. Of more nobody looks for one by hand.
+const most_named: u32 = 16
+
+// Says what the store saves the command, and where it has something to check yet, what.
+positional fn report(m: &Shell.Shell, v: &Verdicts.Book) {
+  let known = count(for how in v.how where how == .known)
+  let taught = count(for is in v.taught where is)
+  let reached = count(for is in v.reached where is)
+  let read = count(for at in v.trees where at != 0)
+  Shell.warn(m.room.joined([
+    "cache: ",
+    if v.is_on then v.results.folder else "none",
+    ", ",
+    m.room.decimal(v.left),
+    " files to check, ",
+    m.room.decimal(known),
+    " known as right, ",
+    m.room.decimal(reached),
+    " to read for that, ",
+    m.room.decimal(taught),
+    " only for what they learned, ",
+    m.room.decimal(read),
+    " new texts\n"
+  ]))
+  if known == 0 { return }
+  var named: u32 = 0
+  for at in 0..u32(min(length(v.sources), greatest(u32) - 1)) {
+    if Verdicts.how_of(&v, at) != .asked { continue }
+    if named == most_named {
+      Shell.warn("cache: and others\n")
+      break
+    }
+    wrap(named += 1)
+    Shell.warn(m.room.joined(["cache: to check `", (v.sources[at] else Assembling.Source()).path, "`\n"]))
+  }
+}
+
+/// How the report of a check ends that found all to pass, and how it does where nothing failed and some blocks did not
+/// run both ways. `puckc land` looks for these ([Landings]).
+export const all_passed: [u8] = "All checks passed."
+export const not_every_way: [u8] = "No check failed, but not every block ran every way."
+
+// How the report of a check in which nothing failed begins. [unread] says which blocks the ARM64 reader did not finish
+// [partial] which did not run both ways and [unrun] the lines of cases that were not run,
+// or nothing: of those it cannot be said that all checks passed. Like a block that another part of a check does not
+// judge, one of these leaves the exit code at 0.
+positional fn opening(unread: [u8], partial: [u8], unrun: [u8], uncoded: bool) -> [u8] {
+  if unread != "" { return "No check failed, but not every block was held." }
+  if partial != "" or uncoded { return not_every_way }
+  return if unrun == "" then all_passed else "No check failed, but not every line of a case was run."
+}
+
+example {
+  opening("", "", "", false) == "All checks passed."
+  opening("1 block was not held", "", "", false) == "No check failed, but not every block was held."
+  opening("", "1 block was not run both ways", "", false) == "No check failed, but not every block ran every way."
+  opening("", "", "1 line was not run", false) == "No check failed, but not every line of a case was run."
+  opening("", "", "", true) == "No check failed, but not every block ran every way."
+}
+
+// The way whose name says how [host] ran blocks in [way]: a page runs them as WebAssembly in each way.
+positional fn named_as(host: Hosting.Host, way: Examining.Way) -> Examining.Way {
+  return if host.in_page then .web else way
+}
+
+// Says how much holds: what [ran], and what an earlier check of the sources that [v] knows ran. [coded] is whether this
+// processor runs the blocks as machine code too, or with [in_page] a browser as WebAssembly, [untried] says which of them it did not, or nothing, [unended] which
+// of them nothing ran to their end, or nothing, [unread] which the ARM64 reader did not finish, or nothing, and
+// [partial] which did not run both ways, or nothing.
+positional fn praise(
+  m: &Shell.Shell,
+  v: &Verdicts.Book,
+  ran: Verdicts.Counts,
+  coded: bool,
+  in_page: bool,
+  tries: Examining.Tries,
+  cut: u32,
+  untried: [u8],
+  unended: [u8],
+  unread: [u8],
+  partial: [u8],
+  unrun: [u8],
+) {
+  let told = stack(ran)
+  for at in 0..u32(min(length(v.how), greatest(u32))) {
+    if Verdicts.how_of(&v, at) != .known { continue }
+    let one = v.counts[at] else { break }
+    told.examples = sat(told.examples + one.examples)
+    told.properties = sat(told.properties + one.properties)
+    told.identities = sat(told.identities + one.identities)
+    told.every = sat(told.every + one.every)
+    told.hidden = sat(told.hidden + one.hidden)
+    told.twice = sat(told.twice + one.twice)
+    told.twice_cut = sat(told.twice_cut + one.twice_cut)
+  }
+  let has_tests = told.examples != 0 or told.properties != 0 or told.identities != 0
+  Shell.say(opening(unread, partial, unrun, has_tests and not coded))
+  if not has_tests {
+    Shell.say(" No tests to run.\n")
+    return
+  }
+  if told.examples > 0 {
+    Shell.say(" Ran ")
+    count_of(told.examples, "example", "examples")
+  }
+  if told.properties > 0 or told.identities > 0 {
+    Shell.say(if told.examples > 0 then ", checked " else " Checked ")
+    if told.properties > 0 { count_of(told.properties, "`property` test", "`property` tests") }
+    if told.properties > 0 and told.identities > 0 { Shell.say(" and ") }
+    if told.identities > 0 { count_of(told.identities, "`identity`", "`identity` blocks") }
+  }
+  if unended != "" {
+    Shell.say(". ")
+    Shell.say(unended)
+  }
+  Shell.say(if unended == "" and partial == "" then ". All " else ". All the others ")
+  Shell.say(if not coded then "ran only in the interpreter"
+      else if untried == "" and in_page then "ran in the interpreter and as WebAssembly"
+      else if untried == "" then "ran in the interpreter and as native code"
+      else "ran in the interpreter")
+  if tries.passes { Shell.say(", with and without the optimization passes") }
+  if tries.upper { Shell.say(", all of it for ISA 2 too") }
+  if tries.web and coded and not in_page { Shell.say(", and as WebAssembly") }
+  if not coded {
+    Shell.say(": this system runs no machine code that `puckc` makes, so none ran as native code")
+    // What `puckc` tries as WebAssembly it reads back and runs as machine code ([Making.through_web]).
+    if tries.web { Shell.say(" or as WebAssembly") }
+  }
+  if tries.reads {
+    Shell.say(if unread == "" then ", and as ARM64 code in the reader of `puckc`"
+        else ", and the others as ARM64 code in the reader of `puckc`")
+  }
+  if tries.arm64 != "" { Shell.say(", and as ARM64 code by the program that `--arm64` names") }
+  Shell.say(".")
+  if partial != "" {
+    Shell.say(" ")
+    Shell.say(partial)
+    Shell.say(".")
+  }
+  if unread != "" {
+    Shell.say(" ")
+    Shell.say(unread)
+    Shell.say(".")
+  }
+  if unrun != "" {
+    Shell.say(" ")
+    Shell.say(unrun)
+    Shell.say(".")
+  }
+  if untried != "" {
+    Shell.say(" ")
+    Shell.say(untried)
+    Shell.say(if unended == "" then ", and the others ran as native code too."
+        else ", and the rest of these ran as native code too.")
+  }
+  if told.every != 0 {
+    Shell.say(" All inputs were tried for ")
+    Shell.say_number(told.every)
+    Shell.say(" of the ")
+    let all = sat(told.properties + told.identities)
+    count_of(all, "`property` or `identity` block", "`property` and `identity` blocks")
+    Shell.say(".")
+  }
+  if told.twice != 0 {
+    Shell.say(" ")
+    Shell.say_number(told.twice)
+    Shell.say(" of ")
+    count_of(told.hidden, "block that takes secrets", "blocks that take secrets")
+    Shell.say(" ran twice more, one instruction at a time and with other secrets the second time: both runs took the same way and reached the same memory")
+    if told.twice_cut != 0 {
+      Shell.say(", in ")
+      count_of(told.twice_cut, "block", "blocks")
+      Shell.say(" as far as the first instructions of a run say")
+    }
+    Shell.say(".")
+  }
+  let unpaired = Examining.unpaired_words(&m.room, told.hidden, told.twice)
+  if unpaired != "" {
+    Shell.say(" ")
+    Shell.say(unpaired)
+    Shell.say(".")
+  }
+  if tries.scribbles {
+    Shell.say(" The memory below the stack was overwritten behind each instruction")
+    if cut != 0 {
+      Shell.say(", in ")
+      count_of(cut, "block", "blocks")
+      Shell.say(" only behind the first ones")
+    }
+    Shell.say(".")
+  }
+  Shell.say("\n")
+}
+
+// Says how many functions the memory check did not follow to their end, and with `--unjudged` which. Nothing else would
+// tell a use after a release there. In lines of JSON it goes where a command says what went wrong.
+positional fn say_unjudged(m: &Shell.Shell, v: &Verdicts.Book, asked: Asked) {
+  var count: u32 = 0
+  let names = stack(Lists.List(u8))
+  for one in v.lies {
+    count = sat(count + one.unjudged)
+    m.room.push_all(&names, one.names)
+  }
+  if count == 0 { return }
+  let json = asked.json
+  let effort = asked.tries.effort
+  tell(Sourcing.unjudged_words(&m.room, count, names.used(), effort.memory_work, effort.memory_walks), json)
+  tell(if asked.unjudged then ":\n" else ". `puckc check .. --unjudged` lists them.\n", json)
+  if asked.unjudged { tell(names.used(), json) }
+}
+
+positional fn tell(text: [u8], json: bool) { if json { Shell.warn(text) } else { Shell.say(text) } }
+
+positional fn count_of(number: u32, one: [u8], many: [u8]) {
+  Shell.say_number(number)
+  Shell.say(" ")
+  Shell.say(if number == 1 then one else many)
+}
+
+// A message as a line of JSON. Places are bytes of UTF-8.
+struct Diagnostic {
+  code: [u8]
+  path: [u8]
+  line: u32? = none
+  column: u32? = none
+  start: u32? = none
+  end: u32? = none
+  problem: [u8]
+  note: [u8] = ""
+  help: [u8] = ""
+  severity: [u8]
+  trust: [u8]
+  fix: [Edit]
+}
+
+// Bytes of a source to be replaced.
+struct Edit { line: u32 column: u32 start: u32 end: u32 text: [u8] }
+
+// Says what was told of the program [p], as text, or with [json] a line of JSON for each message. What is said outside
+// of a source, such as a fault of `puckc`, is no such line and goes where a command says what went wrong.
+positional fn say(m: &Shell.Shell, p: &Sourcing.Program, json: bool) {
+  if not json {
+    Shell.say(p.messages.used())
+    return
+  }
+  let page = stack(Excerpts.Page)
+  if not page.open(&m.system) { return }
+  var mistakes: u32 = 0
+  for one in p.told.used() {
+    let is_remark = Sourcing.is_remark(one.said)
+    if not is_remark { wrap(mistakes += 1) }
+    let at = Texts.position(one.source, one.said.start)
+    let edits = stack(Lists.List(Edit))
+    for e in Excerpts.mends(&m.room, one.said, one.all) {
+      let place = Texts.position(one.source, e.start)
+      let text = one.words[e.text.start..sat(e.text.start + e.text.length)] else ""
+      page.room.push(&edits, Edit(line = place.line, column = place.column, start = e.start, end = e.end, text = text))
+    }
+    let line: [u8] = JsonSupplies.text_of(
+      value = Diagnostic(
+        code = one.code,
+        path = JsonSupplies.as_text(one.path, &page.room),
+        line = at.line,
+        column = at.column,
+        start = one.said.start,
+        end = one.said.end,
+        problem = JsonSupplies.as_text(one.problem, &page.room),
+        note = one.note,
+        help = one.help,
+        severity = if is_remark then "info" else "error",
+        trust = if one.edits == 0 then "no edit"
+            else if one.trust == .fix then "fix"
+            else if one.trust == .suggestion then "suggestion"
+            else "placeholder",
+        fix = edits.used(),
+      ),
+      indent = 0,
+      more = &page.room,
+    )
+        else ""
+    page.write(line)
+    page.write("\n")
+  }
+  Shell.say(page.text.used())
+  page.arena.close()
+  if p.wrong > mistakes { Shell.warn(p.messages.used()) } else { Shell.warn(p.notes.used()) }
+}
+
+// Puts the edits that are marked as fixes into the named files of [paths], until they change nothing more. A case keeps
+// what it says is wrong with it. Returns `false` once it said why it cannot.
+positional fn fix_all(m: &Shell.Shell, paths: [Shell.Path], json: bool, tries: Examining.Tries) -> bool {
+  var still_changes = false
+  for _ in 0..most_rounds {
+    let sources = stack(Lists.List(Assembling.Source))
+    if not Assembling.gather(&m, paths, &sources) { return false }
+    let h = stack(Making.Making)
+    if not Making.open(&h, &m.system) {
+      let _ = Checkouts.refuse(first = "out of memory", second = "", third = "")
+      return false
+    }
+    h.program.effort = tries.effort
+    for one in sources.used() { Examining.add(&m, &h, m.shown(one.path), one.text, one.is_asked) }
+    let _ = Making.steps(&h, Making.Order(examples = true, keeps_on = true, crew = Commands.deep_crew(&m)))
+    var is_changed = false
+    for one in sources.used() {
+      if not one.is_asked { continue }
+      let comments = Expectations.comments_of(&m, one.text) else {
+        let _ = Checkouts.refuse(first = Expectations.unread, second = one.path, third = "`")
+        Making.close(&h)
+        return false
+      }
+      if Expectations.speaks(comments) { continue }
+      let now = Casing.fixed(&m, m.shown(one.path), one.text, h.program.told.used())
+      if now == one.text { continue }
+      if not m.write(m.whole(one.path), now, false) {
+        let _ = Checkouts.cannot(&m, "write", one.path)
+        Making.close(&h)
+        return false
+      }
+      is_changed = true
+      if not json { Shell.say(m.room.joined(["applied fixes to ", m.shown(one.path), "\n"])) }
+    }
+    Making.close(&h)
+    still_changes = is_changed
+    if not is_changed { break }
+  }
+  if still_changes { Shell.warn(unfinished(&m.room, most_rounds)) }
+  return true
+}

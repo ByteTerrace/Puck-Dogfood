@@ -1,0 +1,148 @@
+/// Standard input and output of Windows ([Services.Streams]). A console takes text as UTF-16, whatever code page it
+/// has, so what goes there is made of UTF-8 here. What goes into a file or a pipe stays as it is.
+raw module Streams
+import Services
+import Utf16
+import Utf8
+
+foreign win64 "kernel32.dll" {
+  fn GetStdHandle(which: u32) -> ptr
+  fn SetStdHandle(which: u32, handle: ptr) -> i32
+  fn GetConsoleMode(console: ptr, mode: ptr) -> i32
+  fn WriteConsoleW(console: ptr, units: ptr, count: u32, written: ptr, reserved: ptr) -> i32
+  fn ReadConsoleW(console: ptr, units: ptr, count: u32, read: ptr, control: ptr) -> i32
+  fn WriteFile(file: ptr, bytes: ptr, count: u32, written: ptr, overlapped: ptr) -> i32
+  fn ReadFile(file: ptr, bytes: ptr, count: u32, read: ptr, overlapped: ptr) -> i32
+  fn GetLastError() -> u32
+}
+
+const holds: Services.Streams = Services.Streams(standard = standard, read = read, write = write, replace = replace)
+
+// The numbers of Windows (processenv.h, winerror.h).
+const std_input_handle: u32 = 0xFFFFFFF6       // -10, -11 and -12
+const std_output_handle: u32 = 0xFFFFFFF5
+const std_error_handle: u32 = 0xFFFFFFF4
+const gen_failure: u32 = 31
+const handle_eof: u32 = 38
+const is_broken: u32 = 109
+const insufficient_buffer: u32 = 122
+
+const ctrl_z = 0x1A                            // what somebody types to end
+const bytes_most = 1 << 30                     // that one call takes
+const utf8_per_unit = 3                        // the most bytes of UTF-8 that one unit of UTF-16 comes to
+
+fn name_of(which: Services.Standard) -> u32 {
+  return match which { input { std_input_handle } output { std_output_handle } error { std_error_handle } }
+}
+
+export fn standard(which: Services.Standard) -> u64 {
+  let stream = u64(GetStdHandle(which = name_of(which = which)))
+  return if stream == greatest(u64) then 0 else stream
+}
+
+fn said() -> u32 {
+  let code = GetLastError()
+  return if code == 0 then gen_failure else code
+}
+
+export fn read(stream: u64, to: &[u8]) -> Services.Answer {
+  if length(to) >= utf8_per_unit and GetConsoleMode(console = ptr(stream), mode = stack(size(u32))) != 0 {
+    return typed(console = ptr(stream), to = &to)
+  }
+  let got = stack([0u32])
+  let count = u32(min(length(to), bytes_most))
+  if ReadFile(file = ptr(stream), bytes = address(to), count = count, read = address(got), overlapped = null) != 0 {
+    return Services.Answer(value = got[0])
+  }
+  let code = said()
+  // The other end of the pipe is gone, and nothing more comes.
+  return if code == is_broken or code == handle_eof then Services.Answer() else Services.Answer(code = code)
+}
+
+// What somebody types, as UTF-8. Ctrl+Z at the beginning of a line is the end.
+fn typed(console: ptr, to: &[u8]) -> Services.Answer {
+  let units = stack([u16; at_once])
+  let got = stack([0u32])
+  let count = min(length(to) / utf8_per_unit, at_once)
+  if ReadConsoleW(console = console, units = address(units), count = count, read = address(got), control = null) == 0 {
+    return Services.Answer(code = said())
+  }
+  if units[0] == ctrl_z { return Services.Answer() }
+  let text = Utf16.to_name(units = units[0..got[0]] else [], to = &to) else {
+    return Services.Answer(code = insufficient_buffer)
+  }
+  return Services.Answer(value = length(text))
+}
+
+export fn write(stream: u64, bytes: [u8]) -> Services.Answer {
+  if GetConsoleMode(console = ptr(stream), mode = stack(size(u32))) != 0 {
+    return shown(console = ptr(stream), text = bytes)
+  }
+  let done = stack([0u32])
+  let count = u32(min(length(bytes), bytes_most))
+  if WriteFile(
+    file = ptr(stream),
+    bytes = address(bytes),
+    count = count,
+    written = address(done),
+    overlapped = null,
+  ) == 0 {
+    return Services.Answer(code = said())
+  }
+  return Services.Answer(value = done[0])
+}
+
+const at_once: u32 = 2048
+
+fn shown(console: ptr, text: [u8]) -> Services.Answer {
+  let units = stack([u16; at_once])
+  let part = readable(text = text, to = units)
+  let done = stack([0u32])
+  if WriteConsoleW(
+    console = console,
+    units = address(units),
+    count = part.units,
+    written = address(done),
+    reserved = null,
+  ) == 0 {
+    return Services.Answer(code = said())
+  }
+  // A console takes all of so few units.
+  return Services.Answer(value = part.bytes)
+}
+
+struct Part { bytes: u64 units: u32 }
+
+// Writes the first of [text] to [to], with U+FFFD for each byte that is no UTF-8.
+fn readable(text: [u8], to: &[u16; at_once]) -> Part {
+  var at: u64 = 0
+  var n: u32 = 0
+  while at < length(text) and n + 2 <= at_once bound at_once {
+    let one = Utf8.decode(bytes = text, at = at)
+    let scalar = if one.valid then one.scalar else Utf8.replacement
+    let from = text[at..at + one.length] else ""
+    if scalar < Utf16.firsts or (scalar > Utf8.replacement - 0x2000 and scalar <= greatest(u16)) {
+      to[n] = wrap(u16(scalar)) else { break }
+      n += 1
+    } else {
+      let pair = Utf16.from_utf8(text = from, to = &to[n..]) else { break }
+      n = n + length(pair) else { break }
+    }
+    at += max(one.length, 1)
+  }
+  return Part(bytes = min(at, length(text)), units = n)
+}
+
+example {
+  let to = stack([u16; at_once])
+  readable(text = "aé日😀", to = to) == Part(bytes = 10, units = 5)
+  to[0..5] == Utf16.from_utf8(text = "aé日😀", to = stack([u16; 8]))
+  readable(text = [0xFF, 'a', 0xED, 0xA0, 0xBD], to = to) == Part(bytes = 5, units = 5)
+      and to[0] == 0xFFFD
+      and to[1] == 'a'
+  readable(text = stack([u8; 3000]), to = to) == Part(bytes = 2047, units = 2047)
+}
+
+export fn replace(which: Services.Standard, stream: u64) -> u32 {
+  return if SetStdHandle(which = name_of(which = which), handle = ptr(stream)) == 0 then said() else 0
+}

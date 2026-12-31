@@ -1,0 +1,112 @@
+/// `puckc format`: writes sources as they should be written.
+raw module Formats
+import Checkouts
+import CommandLine
+import CommandLines
+import Excerpts
+import Files
+import Lists
+import Overwriting
+import Said
+import Shell
+
+/// Does the command with the words behind its name. Returns the exit code.
+export positional fn format(m: &Shell.Shell, typed: &CommandLines.Parsed) -> u32 {
+  let paths = stack(Lists.List(Shell.Path))
+  Checkouts.put_operands(&m, &typed, 0, &paths)
+  let writes = not CommandLines.given(&typed, CommandLine.opt_check)
+  let files = stack(Lists.List(Shell.Path))
+  let missing = Checkouts.list(&m, paths.used(), &files) else { return 1 }
+  if missing != "" {
+    let _ = Checkouts.refuse(first = "path not found: `", second = missing, third = "`")
+    return CommandLine.failed
+  }
+  let pending = stack(Lists.List(Overwriting.Rewrite))
+  // A file that cannot be read or formatted is named where that is found, and the others are done all the same.
+  var is_wrong = false
+  var is_other = false
+  for one in files.used() {
+    let shown = m.shown(one.text)
+    let known = Shell.version(one.text)
+    let text = m.read(one.text) else {
+      is_wrong = true
+      let _ = Checkouts.cannot(&m, "read", shown)
+      continue
+    }
+    let at = Files.read(source = text, asked = .text, by = &m.system)
+    if u64(at) == 0 {
+      is_wrong = true
+      let _ = Checkouts.refuse(first = "the system gives no memory to read `", second = shown, third = "`")
+      continue
+    }
+    let file = &view_from_pointer(&[Files.File], at, 1)[0]
+    if length(file.mistakes) > 0 {
+      is_wrong = true
+      let p = stack(Excerpts.Page)
+      if not p.open(&m.system) {
+        let _ = Checkouts.refuse(
+          first = "the system gives no memory to show the mistakes of `",
+          second = shown,
+          third = "`",
+        )
+        file.arena.close()
+        continue
+      }
+      for said in file.mistakes {
+        let own = stack(Excerpts.Shown(
+          path = shown,
+          source = text,
+          said = said,
+          edits = edits_of(&m, &p, text, &file, said),
+          words = file.words,
+          remark = false,
+        ))
+        Excerpts.show(&p, &own, [])
+      }
+      Shell.say(p.text.used())
+      p.arena.close()
+    } else if file.text != text {
+      is_other = true
+      if writes {
+        m.room.push(
+          &pending,
+          Overwriting.Rewrite(path = one.text, was = text, now = m.room.copy(file.text), known = known),
+        )
+      } else {
+        Shell.say(m.room.joined([CommandLine.needs_formatting, shown, "\n"]))
+      }
+    }
+    file.arena.close()
+  }
+  // Every file is read and parsed before the first one is changed.
+  if writes and pending.count > 0 {
+    if not Overwriting.write_all(&m, &pending.used()) { return CommandLine.failed }
+    for edit in pending.used() {
+      Shell.say(m.room.joined(["formatted ", m.shown(edit.path), "\n"]))
+    }
+  }
+  return if is_wrong or (is_other and not writes) then CommandLine.failed else CommandLine.success
+}
+
+// The edits of [file] as they are shown with [said]: where the parser would not take [text] with those of that, nobody is
+// told them.
+positional fn edits_of(
+  m: &Shell.Shell,
+  p: &Excerpts.Page,
+  text: [u8],
+  file: &Files.File,
+  said: Said.Mistake,
+) -> [Said.Edit] {
+  let mends = Excerpts.mends(&p.room, said, file.edits)
+  if length(mends) == 0 or Excerpts.trust(mends) == .placeholder { return file.edits }
+  var first = greatest(u32)
+  for one in mends { first = min(first, one.start) }
+  let mended = Excerpts.mended(&p.room, text, mends, file.words)
+  if Files.takes(&file, mended, first, &m.system) { return file.edits }
+  let all: &[Said.Edit] = p.room.zeros(length(file.edits))
+  for k in 0..length(all) {
+    all[k] = file.edits[k] else { break }
+    if all[k].trust != .place { all[k].trust = .placeholder }
+  }
+  return all
+}

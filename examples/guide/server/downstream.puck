@@ -1,0 +1,127 @@
+/// A server that reads a blob for whoever calls it, with the rights of the caller and not with its own. It has no
+/// secret: the identity of the machine proves the application ([EntraApps.with_managed_identity]).
+///
+///     GET /<name>  with  Authorization: Bearer <a token for this application>
+///
+/// It takes is, the token to Entra ID, which gives one for the storage service in its place only if the token is good
+/// for this application and is of a user. So nothing here has to believe what a token says. Whoever is let in then is a
+/// matter between the user and the container.
+///
+/// It waits at 127.0.0.1, behind the proxy that has the certificate, and serves one caller after the other. The
+/// variables `TENANT`, `CLIENT` (the application), `IDENTITY` (the client id of the identity), `BLOBS` and `CONTAINER`
+/// say where it stands.
+raw module Downstream takes Arenas, AzureBlobs, BlobLinks, Bytes, Console, Cpu, Credentials, Disk, Entra, EntraApps, EntraDevice, Faults, Gates, Heaps, Http, HttpRequests, Jobs, Jwts, ManagedIdentities, Memory, Native, Os, Pages, Pkce, Secrets, Services, Sockets, Startup, Storage, Streams, Surroundings, Tls
+import AzureBlobs
+import Credentials
+import Durations
+import Entra
+import EntraApps
+import HttpMessages
+import Jobs
+import Native
+import Secrets
+import Storage
+import Surroundings
+import Texts
+
+entry(start: ptr) -> u32 {
+  Native.begin()
+  let base = &Jobs.open_base()[0] else { return 2 }
+  let j = &Jobs.open(&base)[0] else { return 2 }
+  let app = stack(EntraApps.App)
+  let is_known = EntraApps.with_managed_identity(
+    &j,
+    &app,
+    j.variable("TENANT"),
+    j.variable("CLIENT"),
+    j.variable("IDENTITY"),
+    "",
+  )
+  let port = stack([u32; 1])
+  let door = Surroundings.listen(8080, port)
+  if not is_known or door == 0 {
+    Surroundings.say(if is_known then "the port 8080 is taken\n" else j.room.joined([j.reason(), "\n"]))
+    return 1
+  }
+  while true unbounded {
+    j.begin()
+    let link = Surroundings.accept(door, Surroundings.timer().plus(Durations.hours(1)))
+    if link == 0 { continue }
+    // No caller holds it up for longer than a minute, which begins once the caller is there.
+    j.limit(Durations.minutes(1))
+    serve(&j, &app, link)
+    Surroundings.hang_up(link)
+  }
+  return 0
+}
+
+positional fn serve(j: &Jobs.Job, app: &EntraApps.App, link: u64) {
+  // The limit of the job holds for what goes to the caller and comes from them too.
+  let until = j.until else { return }
+  let head: &[u8] = j.room.zeros(16384)
+  let asked = stack(HttpMessages.RequestHead)
+  var count: u64 = 0
+  var fault = HttpMessages.Fault.none
+  while true bound 16384 {
+    match HttpMessages.find_head(head[0..min(count, length(head))], length(head)) {
+      incomplete { }
+      too_long { return }
+      complete(bytes) {
+        fault = HttpMessages.read_request_head(head[0..bytes] else "", &asked)
+        break
+      }
+    }
+    let rest = &head[count..] else { return }
+    let got = Surroundings.receive(link, &rest, until) else 0
+    if got == 0 { return }
+    count = min(sat(count + got), length(head))
+  }
+  // Behind `Bearer` and a blank.
+  let token = Texts.nth_part(HttpMessages.field(asked.fields, "Authorization") else "", ' ', 1)
+  let who = stack(Credentials.Credential)
+  let box = stack(Storage.Box)
+  let to: &[u8] = j.room.zeros(1 << 20)
+  var status = if fault == .none then "401 Unauthorized" else "400 Bad Request"
+  var body = ""
+  // The grant is kept by the token of the caller, so nobody ever gets that of another one.
+  if fault == .none
+      and token != ""
+      and Entra.on_behalf_of(&j, &who, &app, Secrets.lying(token), &stack(Entra.Options)) {
+    let is_open = AzureBlobs.open(
+      &j,
+      &box,
+      j.variable("BLOBS"),
+      j.variable("CONTAINER"),
+      &who,
+      &stack(AzureBlobs.Options),
+    )
+    let got: u64? = if is_open
+        then Storage.get(&j, &box, asked.target[1..] else "", 0, &to, &stack(Storage.How), &stack(Storage.Thing))
+        else none
+    if let size = got {
+      status = "200 OK"
+      body = to[0..size] else ""
+    } else {
+      status = if j.why == .refused then "403 Forbidden"
+          else if j.why == .absent then "404 Not Found"
+          else if j.why == .signed_out then "401 Unauthorized"
+          else if j.why == .wrong then "400 Bad Request"
+          else "502 Bad Gateway"
+      // The reason is for whoever runs this, and not for the caller.
+      Surroundings.say(j.room.joined([j.reason(), "\n"]))
+    }
+  }
+  // What the next service wants of the user goes back to them.
+  let is_out = Texts.starts_with(text = status, front = "401")
+  let answer = j.room.joined([
+    "HTTP/1.1 ",
+    status,
+    if is_out then "\r\nWWW-Authenticate: " else "",
+    if is_out then Entra.challenge_for_caller(&j) else "",
+    "\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: ",
+    j.room.decimal(length(body)),
+    "\r\n\r\n",
+    body
+  ])
+  let _ = Surroundings.send(link, answer, until)
+}

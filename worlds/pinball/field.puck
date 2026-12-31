@@ -1,0 +1,152 @@
+/// The tilted playfield and the two glasses beside it. Coordinates increase right and down. Velocities are table units
+/// per tick.
+module Field
+import Cushions
+import Transforms
+import Rotations
+import Sweeps
+import Springs
+import Vectors
+
+/// How many of the rails are bumpers. They come first, and throw the ball back.
+export const bumpers = 3
+// Where the flippers turn: this far right and left of the middle, and this far down.
+const pivot: fixed64x2 = (7.5, 18)
+const rubber_radius = 0.625
+/// The fastest that a ball gets on one axis, in table units per tick.
+export const top_speed = 4
+/// Where the gate of the plunge lane shuts behind a ball,
+export const opening = -17.5
+/// where a ball is lost,
+export const drain = 25
+/// and above which no flipper reaches.
+export const highest = 14
+/// Stationary rails in order of priority at a simultaneous impact. The first three are powered. The next to the plunge
+/// lane, at [gate], is there only for who has left it. The last eight are the glasses of the moons.
+export const rails: [Cushions.Rail] = [
+  Cushions.Rail((-6, -9), (-6, -9), 2),
+  Cushions.Rail((6, -9), (6, -9), 2),
+  Cushions.Rail((0, -17), (0, -17), 2.25),
+  Cushions.Rail((-9, 2), (-9, 2), 0.85),
+  Cushions.Rail((9, 2), (9, 2), 0.85),
+  Cushions.Rail((-4.5, 6), (-4.5, 6), 0.55),
+  Cushions.Rail((4.5, 6), (4.5, 6), 0.55),
+  Cushions.Rail((-13, 26), (-13, -20), 0.5),
+  Cushions.Rail((-13, -20), (-7, -26), 0.5),
+  Cushions.Rail((-7, -26), (10, -26), 0.5),
+  Cushions.Rail((10, -26), (17, -19), 0.5),
+  Cushions.Rail((17, -19), (17, 26), 0.5),
+  Cushions.Rail((13, -16), (13, 26), 0.5),
+  Cushions.Rail((-13, 13), (-pivot.x, pivot.y), rubber_radius),
+  Cushions.Rail((13, 13), pivot, rubber_radius),
+  Cushions.Rail((13, -16), (17, -16), 0.5),
+  Cushions.Rail((-17.6, -12), (-17.6, 20), 0.25),
+  Cushions.Rail((-15.5, -12), (-15.5, 20), 0.25),
+  Cushions.Rail((-17.6, 20), (-15.5, 20), 0.25),
+  Cushions.Rail((-17.6, -12), (-15.5, -12), 0.25),
+  Cushions.Rail((19.5, -12), (19.5, 20), 0.25),
+  Cushions.Rail((21.6, -12), (21.6, 20), 0.25),
+  Cushions.Rail((19.5, 20), (21.6, 20), 0.25),
+  Cushions.Rail((19.5, -12), (21.6, -12), 0.25)
+]
+/// The rail that shuts the plunge lane.
+export const gate = 15
+/// How wide a glass is inside, and where the middle of each is.
+export const glass_width: fixed64 = 1.6
+export const glasses: [fixed64] = [-16.55, 20.55]
+/// Where the floor of a glass is.
+export const glass_floor: fixed64 = 19.75
+/// Index of the first of two flippers, after the stationary rails.
+export const arms = length(rails)
+// How long a flipper is. Shorter ones leave a wider gap between them, and the ball is lost sooner.
+const long: fixed64 = 5.5
+// The rubber of a flipper, in its own frame.
+const rubber: Sweeps.Solid = .capsule(Sweeps.Capsule(start = (0, 0, 0), axis = (long, 0, 0), radius = rubber_radius))
+/// Scoop mouth. The centre of the ball must cross this circle.
+export const scoop: Cushions.Rail = Cushions.Rail((0, -6), (0, -6), 1.8)
+
+/// Spring and current collision geometry of a flipper.
+export struct Bat {
+  /// Normalized travel from the lower stop to the upper stop.
+  spring: Springs.Spring(1)
+  start: Springs.Spring(1)
+  /// Where it is when the tick begins.
+  was: Transforms.Transform
+  /// Where it is when the tick ends.
+  now: Transforms.Transform
+  /// Its rubber when the tick ends, to draw it.
+  rail: Cushions.Rail
+}
+
+/// Returns a flipper at rest or one tick closer to the requested stop.
+export fn flip(before: Springs.Spring(1), right: bool, down: bool) -> Bat {
+  let s = before.follow(
+    target = if down then 1 else 0,
+    frequency_hz = if down then 11 else 7,
+    bounce = 0,
+    response = 0,
+    ticks_per_second = 60,
+  )
+  let now = arm(place = s.position, right = right)
+  let tip = now.point_to_parent((long, 0, 0))
+  let rail = Cushions.Rail(clamp((now.position.x, now.position.y)), clamp((tip.x, tip.y)), rubber_radius)
+  return Bat(spring = s, start = before, was = arm(place = before.position, right = right), now = now, rail = rail)
+}
+
+fn arm(place: fixed64, right: bool) -> Transforms.Transform {
+  // 27 degrees below horizontal to 27 above it.
+  let turn = unit64(0.075 - 0.15 * clamp(place, 0, 1))
+  let out = Rotations.from_axis_angle(axis = (0, 0, 1), turns = if right then 0.5 - turn else turn) else (0, 0, 0, 1)
+  return Transforms.Transform(position = (if right then pivot.x else -pivot.x, pivot.y, 0), rotation = out)
+}
+
+/// Returns [v], or if a disc of the radius [most] does not hold it, what is left of it there.
+export fn limited(v: fixed64x2, most: fixed64 in 0..=32) -> fixed64x2 in -32..=32 {
+  if any(abs(v) > most) or sum(v * v) > most * most {
+    let n = Vectors.unit(v = v) else { return (0, 0) }
+    return clamp(n * most)
+  }
+  return clamp(v)
+}
+
+property(v: fixed64x2 in -64..=64, most: fixed64 in 0..=32) {
+  let w = limited(v = v, most = most)
+  sum(v * v) > most * most or v == w
+  abs(sum(w * w) - min(sum(v * v), most * most)) < 0.002
+}
+
+/// Sweeps a disc against a flipper during the rest of a tick, from the share [since] on. [by] is what the disc would go
+/// in a whole tick, and what comes back is a share of that too.
+export fn cast(
+  bat: Bat,
+  at: fixed64x2 in -32..=32,
+  by: fixed64x2 in -32..=32,
+  radius: fixed64 in 0..=1,
+  since: unit64 in 0..=1,
+) -> Sweeps.SweepResult {
+  return rubber.sweep_moving(
+    from = bat.was,
+    to = bat.now,
+    at = (at, 0),
+    core = (0, 0, 0),
+    radius = radius,
+    by = (by, 0),
+    since = since,
+  )
+}
+
+/// The rubber of a flipper at a share of the tick. Each point of it goes straight, as [cast] has it.
+export fn rubber_at(bat: Bat, share: unit64 in 0..=1) -> Cushions.Rail {
+  let from = bat.was.point_to_parent((long, 0, 0))
+  let to = bat.now.point_to_parent((long, 0, 0))
+  let tip = from + (to - from) * share
+  return Cushions.Rail(clamp((bat.was.position.x, bat.was.position.y)), clamp((tip.x, tip.y)), rubber_radius)
+}
+
+/// Cancels a stroke. Leave the rubber at the exact position of the last tick and release spring tension.
+export fn brake(bat: Bat) -> Bat {
+  let tip = bat.was.point_to_parent((long, 0, 0))
+  let rail = Cushions.Rail(clamp((bat.was.position.x, bat.was.position.y)), clamp((tip.x, tip.y)), rubber_radius)
+  let s = Springs.Spring(position = bat.start.position, target = bat.start.position)
+  return Bat(spring = s, start = s, was = bat.was, now = bat.was, rail = rail)
+}

@@ -1,0 +1,23 @@
+# The keeper walks with the cross and the stick of a Steam Controller, and uses what stands there.
+world nightshift
+seed 7
+
+1    gamepad 1 triton
+30   stick 1 left 1 0
+90   press 1 north
+91   release 1 north
+120  stick 1 left 0 -1
+200  stick 1 left 0 0
+210  press 1 south
+214  release 1 south
+240  press 1 north
+241  release 1 north
+260  press 1 left
+330  release 1 left
+340  press 1 east
+346  release 1 east
+400  stick 1 left -0.7 0.7
+520  stick 1 left 0 0
+600  holds nightshift a470c18ddf38b0478f8a6a9d729eb570
+900  holds nightshift d7a9f1d384e3654ee8ea0f6a169b349c
+900  end
