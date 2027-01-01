@@ -1,0 +1,15 @@
+// A function that gives a number does not say whether it takes the player.
+module Rooms
+import Gamepads
+input gamepads: [Gamepads.Gamepad?; 4]
+export state { here: u32 = 0 }
+export fn enter(self: &State, who: asker in 0..4) -> u32 { return who }
+tick { for i in 0..4 { if let _ = gamepads[i] { here = sat(here + 1) } } }
+world town {
+  rate 60
+  // says W017 placeholder
+  seat gamepads from enter
+  Rooms(gamepads = gamepads)
+  export enter = Rooms.enter
+  budget { cpu 8 KiB, gpu 1 MiB }
+}

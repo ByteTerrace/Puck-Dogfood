@@ -1,0 +1,151 @@
+name: Package puckc
+
+# Both pushes and tags exercise the exact files that release.yml would publish.
+# The seed jobs prove the committed bytes independently of the checkout-free trials.
+
+on:
+  workflow_call:
+    inputs:
+      landing:
+        default: ""
+        description: The version of the validated tag, or empty to try the latest seed in this branch.
+        type: string
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  seed:
+    name: ${{ matrix.system }} / Reproduce both seeds
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.system == 'windows' && 'windows-2025' || 'ubuntu-24.04' }}
+    steps:
+      - name: Check out the sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - env:
+          SUFFIX: ${{ matrix.system == 'windows' && '.exe' || '' }}
+        name: Have the compiler make itself again
+        run: |
+          "./bootstrap/seed/puckc$SUFFIX" seed > out.txt || { tail -n 40 out.txt; exit 1; }
+      - name: Hold it against the seed in Git, byte for byte
+        run: |
+          sha256sum bootstrap/seed/puckc bootstrap/seed/puckc.exe | sed 's/^/    /' | tee -a "$GITHUB_STEP_SUMMARY"
+          git diff --exit-code --stat -- bootstrap/seed || {
+            echo '::error::The seed in Git is not made of the sources beside it. A release has to be a commit where it is.'
+            exit 1
+          }
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [linux, windows]
+    timeout-minutes: 30
+
+  pack:
+    name: Pack both archives and the VS Code extension
+    outputs:
+      landing: ${{ steps.landing.outputs.landing }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the sources with their history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Identify the seed
+        env:
+          ASKED: ${{ inputs.landing }}
+        id: landing
+        run: |
+          subject=$(git log -1 --format=%s -- bootstrap/seed/puckc)
+          [[ $subject =~ ^Rebuild\ the\ seed\ for\ landing\ ((0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8}))$ ]] || {
+            echo '::error::The last seed commit does not name a landing'
+            exit 1
+          }
+          number=${BASH_REMATCH[1]}
+          [[ -z $ASKED || $ASKED == "$number" ]]
+          echo "landing=$number" >> "$GITHUB_OUTPUT"
+      - name: Link the list checker for both systems
+        run: |
+          mkdir -p out/tools
+          ./bootstrap/seed/puckc link tools/release --platform linux --out-file out/tools/puckc-release --cache-at out/cache
+          ./bootstrap/seed/puckc link tools/release --platform windows --out-file out/tools/puckc-release.exe --cache-at out/cache
+          cp -R worlds/cells tools/outside tools/release/try.sh out/tools/
+      - name: Set up Node for the editor
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      # The Marketplace takes each version once and none below the last. The extension has that of its landing.
+      - name: Build the extension with the seeds and library of this commit
+        env:
+          LANDING: ${{ steps.landing.outputs.landing }}
+        working-directory: editors/vscode
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm version --no-git-tag-version --allow-same-version "$LANDING"
+          npm run server
+          npm run package
+          [[ $(unzip -p puck.vsix extension/package.json | jq -r .version) == "$LANDING" ]]
+          unzip -tq puck.vsix
+          unzip -p puck.vsix extension/server/linux-x64/puckc | cmp - ../../bootstrap/seed/puckc
+          unzip -p puck.vsix extension/server/win32-x64/puckc.exe | cmp - ../../bootstrap/seed/puckc.exe
+          unzip -p puck.vsix extension/server/src/std/text/texts.puck | cmp - ../../src/std/text/texts.puck
+          [[ $(unzip -p puck.vsix extension/dist/extension.js | wc -c) -gt 0 ]]
+      - name: Pack the release and list its digests
+        run: bash tools/release/pack.sh "${{ steps.landing.outputs.landing }}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Hand on the release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          if-no-files-found: error
+          overwrite: true
+          name: release
+          path: out/release
+          retention-days: 3
+      - name: Hand on what tries it
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          if-no-files-found: error
+          overwrite: true
+          name: trial
+          path: out/tools
+          retention-days: 3
+    timeout-minutes: 15
+
+  # On a machine without a checkout, as somebody has it who downloads a release.
+  try:
+    name: ${{ matrix.system }} / Install without a checkout
+    needs: pack
+    permissions: {}
+    runs-on: ${{ matrix.system == 'windows' && 'windows-2025' || 'ubuntu-24.04' }}
+    steps:
+      - name: Take the release
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Take what tries it
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trial
+          path: trial
+      - env:
+          LANDING: ${{ needs.pack.outputs.landing }}
+          SYSTEM: ${{ matrix.system }}
+        name: Verify the downloads, unpack and use the compiler
+        run: bash trial/try.sh "$LANDING" "$SYSTEM"
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [linux, windows]
+    timeout-minutes: 15

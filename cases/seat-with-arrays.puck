@@ -1,0 +1,39 @@
+// A seat can give a record that holds arrays, such as the datagrams that came.
+module Counter
+import Datagrams
+input received: Datagrams.Batch
+export state { count: u32 = 0 last: [u8; 4] sent: Datagrams.Batch }
+
+positional fn first_of(batch: &Datagrams.Batch) -> u8 { return batch.datagrams[0].bytes[0] }
+
+tick {
+  count = sat(count + received.count)
+  for i in 0..received.count {
+    for k in 0..4 { last[k] = received.datagrams[i].bytes[k] }
+    sent.add(address = received.datagrams[i].address, port = received.datagrams[i].port, bytes = "ok")
+  }
+  sent.port = 5029
+  sent.loopback = true
+}
+
+const digest: [u8; 32] = layout(Datagrams.Batch)
+
+example {
+  let own = stack(State)
+  let came = stack(Datagrams.Batch)
+  came.add(address = 7, port = 9, bytes = "abcd")
+  came.add(address = 7, port = 9, bytes = "efgh")
+  tick(own = &own, received = &came)
+  own.count == 2 and own.last == "efgh" and own.sent.count == 2 and own.sent.datagrams[1].port == 9
+  first_of(&came) == 'a' and digest[0] != digest[1]
+  tick(own = &own)
+  own.count == 2
+}
+
+world counter {
+  rate 60
+  seat received
+  Counter(received = received)
+  export datagrams = Counter.sent
+  budget { cpu 1 MiB, gpu 0 }
+}

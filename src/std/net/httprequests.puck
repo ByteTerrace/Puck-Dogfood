@@ -1,0 +1,353 @@
+/// A request and its whole response, tried again where that makes sense.
+///
+///     let request = stack(HttpRequests.Request(message = Http.Request(method = "GET", url = "https://example.com/")))
+///     let response = stack(HttpRequests.Response)
+///     if not HttpRequests.send(&j, &request, &response) { return false }
+///     if response.status != 200 { ... }
+///
+/// `false` means that nobody answered, and the job says why. A response with a status of 400 is a response.
+///
+/// What is tried again: a connection that did not stand or broke, and the statuses 408, 429, 500, 502, 503 and 504. It
+/// waits longer each time, by chance a fifth more or less so that many programs do not come back at once, and never
+/// less than the service says in `Retry-After` (RFC 9110, section 10.2.3). If that is more than a minute it does not
+/// wait, and the answer says how long it would have been. Nothing else is tried again, least of all a refusal: whoever
+/// may not do something may not do it a second later either. This is the one rule for all services, and its numbers are
+/// those of `RetryOptions` and `DelayStrategy` in Azure.Core.
+module HttpRequests
+import Http
+import HttpMessages
+import Instants
+import Jobs
+import Lists
+import Surroundings
+import Texts
+import TimeTexts
+import TimesOfDay
+import Urls
+
+// Milliseconds.
+const usual_delay = 800
+// How many bytes of an answer are read at a time.
+const at_a_time = 65536
+// From this status on a response is not a success, and its body goes nowhere else.
+const past_success = 300
+// The pause doubles no more often than this. It is taken in thousandths, from so many on and up to so many more.
+const most_doublings = 16
+const pause_from = 800
+const pause_spread = 400
+
+/// What is asked for, and how.
+export struct Request {
+  message: Http.Request        /// Its `headers` are those of [headers] and what a credential puts there.
+  headers: [Http.Header] = []
+  most: u64 = 1 << 22          /// The most bytes that the response may have.
+  into: &[u8] = []             /// Where the body of a response below 300 goes, if it has any bytes.
+  tries: u32 = 4               /// How often it is sent, at most.
+  /// Whether another try would meet what the first one did, as a write with a condition does. If its answer is lost it
+  /// is not sent again then, but only after a 429 or a 503, with which a service says that it did not begin.
+  is_once: bool = false
+  also: [u32] = []             /// Statuses that are tried again beside the usual ones, as an endpoint asks for it.
+  delay: u32 = usual_delay             /// The milliseconds before the second time.
+}
+
+/// A response. Its texts lie in the memory of the job.
+export struct Response {
+  status: u32 = 0
+  body: [u8] = ""
+  headers: [Http.Header] = []
+}
+
+/// Returns the value of the header [name] of [response], or an empty text.
+export positional fn header(response: &Response, name: [u8]) -> [u8] {
+  return Http.header_of(response.headers, name)
+}
+
+/// Returns the host of [url], for a message.
+export positional fn host_of(url: [u8]) -> [u8] {
+  let at = stack(Urls.Url)
+  return if Urls.read(text = url, to = &at) then at.host else "the address"
+}
+
+/// Sends [request] once and reads only the head of the response, for a body that is too long to hold, or that is worked
+/// on while it comes: [Http.read_body] of [Jobs.Job.connection] gives it, piece by piece, and [Http.finish_response]
+/// ends it.
+export positional fn begin(j: &Jobs.Job, request: &Request, response: &Response) -> bool {
+  response = Response()
+  let message = &request.message
+  let host = host_of(message.url)
+  if j.is_over() { return j.fail(.late, [host, ": there is no time left for the request"]) }
+  message.until = j.until
+  if j.base_of()[0].agent != "" and not Surroundings.is_page() {
+    let all = stack(Lists.List(Http.Header))
+    j.room.push_all(&all, message.headers)
+    j.room.push(&all, Http.Header(name = "User-Agent", value = j.base_of()[0].agent))
+    message.headers = all.used()
+  }
+  if message.proxy == "" and message.pin == "" and not Surroundings.is_page() { message.proxy = proxy_for(&j, host) }
+  let is_head = message.method == "HEAD"
+  if not j.connection.send_request(&message, &j.room) or not j.connection.read_response_head(is_head, &j.room) {
+    let _ = j.fail_connection(host)
+    j.connection.close()
+    return false
+  }
+  response.status = j.connection.status
+  response.headers = j.connection.headers.used()
+  return true
+}
+
+/// Sends [request] once.
+export positional fn send_once(j: &Jobs.Job, request: &Request, response: &Response) -> bool {
+  let host = host_of(request.message.url)
+  if not begin(&j, &request, &response) { return false }
+  var count: u64 = 0
+  if length(request.into) > 0 and response.status < past_success {
+    while count < length(request.into) bound greatest(u32) {
+      let got = j.connection.read_body(&request.into[count..]) else { return broke(&j, host, &response) }
+      if got == 0 { break }
+      count = min(sat(count + got), length(request.into))
+    }
+    let spare: &[u8] = j.room.zeros(1)
+    // One byte more says whether there is more than there is room for.
+    let more = if count < length(request.into) then 0 else j.connection.read_body(&spare) else {
+      return broke(&j, host, &response)
+    }
+    if more != 0 { return too_long(&j, host) }
+    response.body = request.into[0..count] else ""
+  } else {
+    let all = stack(Lists.List(u8))
+    let part: &[u8] = j.room.zeros(at_a_time)
+    while true bound greatest(u32) {
+      let got = j.connection.read_body(&part) else { return broke(&j, host, &response) }
+      if got == 0 { break }
+      if all.count + got > request.most { return too_long(&j, host) }
+      let come: [u8] = part[0..got] else ""
+      j.room.push_all(&all, come)
+      if j.room.short { return j.short() }
+    }
+    response.body = all.used()
+  }
+  j.connection.finish_response()
+  return true
+}
+
+// The proxy that the variables of the system name for [host], as other programs take it from them.
+positional fn proxy_for(j: &Jobs.Job, host: [u8]) -> [u8] {
+  let small = j.variable("https_proxy")
+  let proxy = if small != "" then small else j.variable("HTTPS_PROXY")
+  if proxy == "" { return "" }
+  let without = j.variable("no_proxy")
+  return if is_without(if without != "" then without else j.variable("NO_PROXY"), host) then "" else proxy
+}
+
+// Whether the list [names] has [host], a domain that it lies in, or `*`.
+positional fn is_without(names: [u8], host: [u8]) -> bool {
+  let r = stack(Texts.Cursor(rest = names))
+  while r.rest != "" bound greatest(u32) {
+    var name = Texts.trimmed(r.read_part(','))
+    if name == "*" { return true }
+    if Texts.starts_with(text = name, front = ".") { name = name[1..] else "" }
+    if name == "" or length(name) > length(host) { continue }
+    let at = length(host) - length(name)
+    let is_end = Texts.is_same_word(a = host[at..], b = name)
+    if is_end and (at == 0 or host[at - 1] == '.') { return true }
+  }
+  return false
+}
+
+example {
+  is_without("localhost, .example.com", "a.example.com")
+  is_without("Example.com", "example.com")
+  not is_without("example.com", "notexample.com")
+  not is_without("", "example.com") and not is_without(",", "example.com")
+  is_without("a, *", "example.com")
+}
+
+// Half a response is none.
+positional fn broke(j: &Jobs.Job, host: [u8], response: &Response) -> bool {
+  response = Response()
+  let _ = j.fail_connection(host)
+  j.connection.close()
+  return false
+}
+
+positional fn too_long(j: &Jobs.Job, host: [u8]) -> bool {
+  j.connection.close()
+  return j.fail(.failed, [host, ": the response is longer than it may be"])
+}
+
+/// Whether a request with this response, or without one because of [why], can have another one if it is sent again.
+export positional fn is_retryable(status: u32, why: Jobs.Why) -> bool {
+  if status != 0 {
+    let known = HttpMessages.Status(status) else { return false }
+    return match known {
+      request_timeout, too_many_requests, internal_server_error, bad_gateway, service_unavailable, gateway_timeout {
+        true
+      }
+      else { false }
+    }
+  }
+  return why == .unreachable or why == .late
+}
+
+// Parses a decimal delay of one or more digits, saturating counts that exceed u64.
+positional fn parse_delay(text: [u8]) -> u64? {
+  if text == "" { return none }
+  if let count = Texts.parse_digits(text = text) { return u64(min(count, greatest(u64))) }
+  return if all(for c in text { Texts.is_digit(c = c) }) then greatest(u64) else none
+}
+
+/// Returns the milliseconds [response] asks to wait, or `none` without a readable delay. A past date gives zero. A
+/// future date rounds up to the next millisecond. A delay too large for u64 milliseconds gives the largest u64.
+export positional fn retry_after(response: &Response, now: Instants.Instant) -> u64? {
+  for name in stack(["retry-after-ms", "x-ms-retry-after-ms"]) {
+    if let some = parse_delay(header(&response, name)) { return some }
+  }
+  let text = header(&response, "retry-after")
+  if let seconds = parse_delay(text) { return sat(seconds * second) }
+  let at = TimeTexts.read_http(text = text, now = now) else { return none }
+  if at.second <= now.second { return 0 }
+  // HTTP gives whole seconds. Subtract only completed milliseconds so the next try cannot be early.
+  let elapsed = now.nanosecond / (TimesOfDay.nanoseconds_of_second / second)
+  return (at.second - now.second) * second - elapsed
+}
+
+example {
+  let headers = stack([Http.Header(name = "Retry-After", value = "7")])
+  let response = stack(Response(status = 503, headers = headers))
+  let there = Instants.from_unix(1440938160)
+  retry_after(&response, there) == 7000
+  headers[0].value = "Sun, 30 Aug 2015 12:36:00 GMT"
+  retry_after(&response, Instants.from_unix(1440938150)) == 10000
+  retry_after(&response, Instants.from_unix(1440938170)) == 0
+  headers[0].value = "soon"
+  retry_after(&response, there) == none
+  headers[0] = Http.Header(name = "x-ms-retry-after-ms", value = "20")
+  retry_after(&response, there) == 20
+}
+
+example {
+  let headers = stack([Http.Header(name = "Retry-After", value = "Fri, 31 Dec 9999 23:59:59 GMT")])
+  let response = stack(Response(status = 503, headers = headers))
+  retry_after(&response, Instants.from_unix(0)) == Instants.last_unix * 1000
+  headers[0].value = "Thu, 01 Jan 1970 00:00:01 GMT"
+  retry_after(&response, Instants.from_unix_nanoseconds(999999999)) == 1
+  retry_after(&response, Instants.from_unix_nanoseconds(1000000)) == 999
+}
+
+example {
+  let headers = stack([Http.Header(name = "Retry-After", value = "007")])
+  let response = stack(Response(status = 503, headers = headers))
+  let now = Instants.from_unix(0)
+  retry_after(&response, now) == 7000
+  headers[0].value = "000"
+  retry_after(&response, now) == 0
+  headers[0].value = "9999999999999999999999999999999999999999"
+  retry_after(&response, now) == greatest(u64)
+  headers[0].value = "9999999999999999999999999999999999999999x"
+  retry_after(&response, now) == none
+  headers[0] = Http.Header(name = "retry-after-ms", value = "0050")
+  retry_after(&response, now) == 50
+  headers[0].value = "9999999999999999999999999999999999999999"
+  retry_after(&response, now) == greatest(u64)
+}
+
+// The longest that anybody waits between two tries.
+// Milliseconds.
+const second = 1000
+const longest_pause: u64 = 60000
+
+// The milliseconds behind the try number [turn]: from four fifths to six fifths of a pause that doubles each time, by
+// [chance], and no less than the service has [asked] for. It never gets shorter by a service that asks for 0, else all
+// who wait come back at once.
+positional fn pause_of(delay: u32, turn: u32, chance: u8, asked: u64) -> u64 {
+  let usual = (u64(delay) << min(turn, most_doublings))
+      * (pause_from + u64(chance) * pause_spread / greatest(u8))
+      / 1000
+  return max(asked, min(usual, longest_pause))
+}
+
+example {
+  pause_of(800, 0, 0, 0) == 640 and pause_of(800, 0, 255, 0) == 960 and pause_of(800, 2, 0, 1000) == 2560
+  pause_of(800, 1, 0, 7000) == 7000 and pause_of(800, 20, 255, 0) == longest_pause and pause_of(1, 0, 0, 90000) == 90000
+}
+
+/// Whether [response], or none because of [why], brings another try of [request].
+export positional fn is_worth_it(request: &Request, response: &Response, why: Jobs.Why) -> bool {
+  return is_retryable(response.status, why) or any(for one in request.also { one == response.status })
+}
+
+/// Decides behind the try number [turn], from 0, whether there is another one, and waits for its time. There is none if
+/// the time of the job is over by then ([Jobs.limit]), and none without random numbers, as all who wait would come back
+/// at once. Then the response or the reason of the last try stays.
+export positional fn wait_to_retry(j: &Jobs.Job, request: &Request, response: &Response, turn: u32) -> bool {
+  if turn + 1 >= request.tries or not is_worth_it(&request, &response, j.why) { return false }
+  if request.is_once
+      and response.status != u32(HttpMessages.Status.too_many_requests)
+      and response.status != u32(HttpMessages.Status.service_unavailable) {
+    return false
+  }
+  let chance = stack([u8; 1])
+  if not Surroundings.random(chance) { return false }
+  let wanted = pause_of(request.delay, turn, chance[0], retry_after(&response, j.now()) else 0)
+  if wanted > longest_pause or wanted >= j.left(greatest(u32)) { return false }
+  Surroundings.sleep(u32(wanted))
+  return true
+}
+
+/// Sends [request] and tries again where that makes sense. Without a credential: with one, take [Credentials.send].
+export positional fn send(j: &Jobs.Job, request: &Request, response: &Response) -> bool {
+  request.message.headers = request.headers
+  for turn in 0..max(request.tries, 1) bound 64 {
+    let is_answered = send_once(&j, &request, &response)
+    if is_answered and not is_worth_it(&request, &response, .nothing) { return true }
+    if not wait_to_retry(&j, &request, &response, turn) { return is_answered }
+    request.message.headers = request.headers
+  }
+  return false
+}
+
+/// Notes why [response] is a no, with the [code] and the first line of the [message] that the service gives, the pause
+/// that it wants and the number of the request, and returns `false`. [what] says what was asked for.
+export positional fn fail_with_status(
+  j: &Jobs.Job,
+  response: &Response,
+  what: [u8],
+  code: [u8],
+  message: [u8],
+) -> bool {
+  var why = Jobs.Why.failed
+  if let known = HttpMessages.Status(response.status) {
+    why = match known {
+      not_modified { .unchanged }
+      unauthorized, forbidden { .refused }
+      not_found, gone { .absent }
+      conflict, precondition_failed { .unmet }
+      too_many_requests, service_unavailable { .busy }
+      bad_request, method_not_allowed, length_required, content_too_large, uri_too_long, range_not_satisfiable {
+        .wrong
+      }
+      else { .failed }
+    }
+  }
+  let _ = j.fail(why, [what, ": the service answered ", j.room.decimal(response.status)])
+  if code != "" {
+    j.add(" ")
+    j.add_foreign(code)
+  }
+  if message != "" {
+    j.add(": ")
+    j.add_foreign(Texts.nth_part(message, '\n', 0))
+  }
+  if let pause = retry_after(&response, j.now()) {
+    if pause > longest_pause { j.add(j.room.joined([" (again in ", j.room.decimal(pause / second), " s)"])) }
+  }
+  // The support of the service asks for it.
+  let number = header(&response, "x-ms-request-id")
+  if number != "" {
+    j.add(" (request ")
+    j.add_foreign(number)
+    j.add(")")
+  }
+  j.note(response.status, code)
+  return false
+}

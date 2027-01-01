@@ -1,0 +1,1320 @@
+/// What a command takes from the system that it runs on: memory, files, folders and a thread with a stack that the
+/// checker fits on. Paths and texts are UTF-8 with `/` between the parts of a path, and live in the arena of the
+/// command until it ends. The module is raw because the system takes and gives addresses.
+raw module Shell
+import Traces
+import CommandLine
+import Arenas
+import Bytes
+import Durations
+import Lists
+import Os
+import Pages
+import Paths
+import Purposes
+import SystemErrors
+import Supplies
+import Texts
+import Timers
+import Views
+import Xxh128
+
+/// The longest path that a command takes.
+export const longest: u64 = 1000
+
+/// The stack of the thread that a command runs on. The checker walks 200 expressions deep and again for the constants
+/// in them.
+export const stack_bytes: u64 = Os.deep_stack
+
+/// A path. Views of views can live in no struct of their own.
+export struct Path { text: [u8] = "" }
+
+/// The file that says `puckc` made the folder that it lies in, so files may be taken away there.
+export const made_file = "puck-made"
+/// The file that a command holds while it takes files away in its folder.
+export const held_file = "puck-lock"
+
+// The folders that a command holds. Past them the oldest gives way, and is claimed again when it is next cleared.
+const most_claims = 128
+
+// The digest of the whole path of a folder that a command holds, and the lock that it holds there.
+export struct Claim { folder: u64 = 0 lock: u64 = 0 }
+
+/// What a command works with.
+export struct Shell {
+  system: Pages.System
+  arena: Arenas.Arena
+  room: Supplies.Supply
+  here: [u8]      /// The folder that the command runs in.
+  command: [u8]   /// The first word of the command, for the marker of a folder that it makes ([claim]).
+  claims: [Claim; most_claims]  // The folders that it takes files away in,
+  claimed: u32                  // and how many there have been.
+  tells_memory: bool  /// Whether to say who holds memory (`--memory`, [tell_memory]).
+  most_held: u64      // The most that all purposes had at one moment, as far as [Pages.take_highest] has told it,
+  most_in: [u8]       // and the phase that this was in, or nothing for none.
+  phases: Traces.Phases  // Who is told when a phase ends ([tell_phase]).
+  tells_reveals: bool  /// Whether `link` lists each place where a secret becomes public (`--reveals`).
+  reports_cache: bool  /// Whether to say what was made and what was cached,
+  verifies_cache: bool  /// whether to make again what was cached, and to stop where that is something else,
+  /// and whether to change something of it first, which has to be found out.
+  injects_cache_fault: bool
+  cache_wrong: bool    /// Whether something that was cached was not what was made again,
+  cache_fault_found: bool  /// and whether [cache_differs] reported the fault injected by `--cache-fault`.
+  unsettles_cache: bool  /// Whether no reading of `check` settles what the cache knows.
+  lessens: bool       /// Whether `check` takes the processor for one of ISA 1 without SHA instructions.
+  tries_web: bool     /// Whether blocks are tried as WebAssembly too, which goes back through a reader.
+  /// Whether the interpreter also runs what the passes make of the blocks, and the processor what is written.
+  tries_passes: bool
+  scribbles: bool     /// Whether the memory below the stack is overwritten behind each instruction of a block.
+  last: Timers.Reading   /// When the last phase ended,
+  began: Timers.Reading  /// and when the command began.
+  most: u32           /// The threads that the command may work on, or 0 if nobody said a number ([hold]).
+  shared: [u8]        /// The folder of a cache that several checkouts share, or nothing ([cache_in]).
+  /// Whether the command takes what is cached and puts nothing there, as one does that works on a copy which goes.
+  only_reads_cache: bool
+  guards: bool        /// Whether closed arenas are never handed out again (`--guard`, [Arenas.guard]).
+  hashes: [u8]        /// The number of `--hashes` in digits, or nothing.
+  refused: u32        // What the system said when it refused something last ([why]).
+  start: ptr      // Where the system put the arguments.
+  lines: ptr      /// The lines with `=>` that are known (`LineBooks`), or `null` as long as nobody asked.
+  trials: ptr     /// What is known of the blocks that ran (`TrialBooks`), or `null` as long as nobody asked.
+  kept: ptr       /// The programs that stay read and checked between commands, or `null`.
+  within: [u8]    /// The folder outside of which the command writes nothing but the cache, or nothing for no limit.
+  running: u64          /// The file that keeps other runs from the store that this one plays, or 0.
+  trace: Traces.Trace   /// Where the threads of the command tell what they do (`--trace`, [Tracing]).
+  traced: [u8]          /// The file that this goes to, or nothing.
+}
+
+/// Opens [m] for the process that began with [start].
+export fn open(m: &Shell, start: ptr) -> bool {
+  Os.open_memory(to = &m.system)
+  let word = stack([u8; 1024])
+  // These are read ahead of every arena, so that what is given back was counted when it was taken. [arguments] comes
+  // later, as it needs memory. Whether the words are right is looked at once they are read by the declaration of their
+  // command. That takes none of these names for a value, which may not begin with `--`, and behind a `--` all words are
+  // operands, so what is taken here is what the declaration takes.
+  m.tells_memory = false
+  m.most_held = 0
+  m.most_in = ""
+  m.guards = false
+  m.lessens = false
+  var hashes: u64 = 0
+  var digits: u64 = 0
+  let kept = stack([u8; 20])
+  let verb = stack([u8; 20])
+  var named: u64 = 0
+  var before: u32 = 0
+  for nth in 1..=most_arguments {
+    let one = Os.argument(start = start, index = nth, to = &word) else { break }
+    if one == "--" { break }
+    if nth == 1 {
+      named = min(length(one), length(verb))
+      Views.copy(to = &verb[0..named], from = one[0..named])
+    }
+    if before == 1 {
+      hashes = Texts.parse_u64(text = one) else 0
+      if length(one) <= length(kept) {
+        Views.copy(to = &kept[0..length(one)], from = one)
+        digits = length(one)
+      }
+    }
+    if before == 2 { m.lessens = one == CommandLine.opt_processor.value }
+    before = 0
+    if one == CommandLine.opt_memory.name { m.tells_memory = true }
+    if one == CommandLine.opt_guard.name { m.guards = true }
+    if one == CommandLine.opt_hashes.name { before = 1 }
+    if one == CommandLine.opt_processor.name { before = 2 }
+  }
+  m.system.counts = m.tells_memory
+  if m.tells_memory {
+    m.phases = Traces.Phases(closed = u64(address(phase_closed)), given = u64(address(m)), name = "")
+    m.trace.phases = u64(address(m.phases))
+  }
+  m.system.secret = hashes
+  if m.guards and not Arenas.guard(by = &m.system) { return false }
+  m.last = Os.timer()
+  m.began = m.last
+  m.traced = ""
+  m.start = start
+  m.most = 0
+  m.shared = ""
+  m.lines = null
+  m.only_reads_cache = false
+  if not m.arena.open(by = &m.system, first = 1 << 26) { return false }
+  m.hashes = ""
+  m.arena.count_as(u32(Purposes.Purpose.command))
+  m.room.open(&m.arena.source)
+  m.hashes = m.room.copy(kept[0..min(digits, length(kept))])
+  m.command = m.room.copy(verb[0..min(named, length(verb))])
+  m.claimed = 0
+  let here = Os.working_directory(to = stack([u8; 1024])) else { return false }
+  m.here = m.room.copy(here)
+  return true
+}
+
+/// Has the command work in the folder [path] from here on, as if it had been started there. Returns `false` if there is
+/// none.
+export positional fn work_in(m: &Shell, path: [u8]) -> bool {
+  let whole = m.whole(path)
+  if not is_folder(whole) or not Os.work_in(path = ended(whole, stack([u8; 1024]))) { return false }
+  m.here = whole
+  return true
+}
+
+// The most arguments that a command takes.
+const most_arguments: u32 = CommandLines.most_words
+
+/// The arguments of the command behind the name of the program, or `none` once it said why it does not take them.
+export positional fn arguments(m: &Shell) -> [Path]? {
+  let words = stack(Lists.List([u8]))
+  let word = stack([u8; Os.argument_bytes])
+  for nth in 1..=most_arguments + 1 {
+    let one = Os.argument(start = m.start, index = nth, to = &word) else { break }
+    if nth > most_arguments {
+      warn(m.room.joined([
+        "there are more than ",
+        m.room.decimal(most_arguments),
+        " arguments. Name a folder instead\n"
+      ]))
+      return none
+    }
+    // Only one with half a character of UTF-16 in it fills all of that.
+    if length(one) == length(word) {
+      warn(m.room.joined(["argument ", m.room.decimal(nth), " is not well-formed Unicode\n"]))
+      return none
+    }
+    m.room.push(&words, m.room.copy(one))
+  }
+  CommandLine.normalize(&words.used())
+  let all = stack(Lists.List(Path))
+  for text in words.used() { m.room.push(&all, Path(text = text)) }
+  return all.used()
+}
+
+/// The largest number that [hold] takes.
+export const most_cores: u32 = CommandLine.opt_cores.high
+
+/// Has the command work on as many threads as [number] says in digits, if the processor has them (`Commands.cores`).
+/// Returns `false` if that is no number from 1 to [most_cores]. What a command makes never hangs on it.
+export positional fn hold(m: &Shell, number: [u8]) -> bool {
+  let most = Texts.parse_u64(text = number) else 0
+  if most == 0 or most > most_cores { return false }
+  m.most = u32(most)
+  return true
+}
+
+/// Has the command do with the cache what [word] says, behind `--cache-`: `report`, `verify`, which reports too, or
+/// `fault`, which does both, or `unsettled`. Another word says nothing, and none takes back what one before it said.
+export positional fn use_cache(m: &Shell, word: [u8]) {
+  m.injects_cache_fault = m.injects_cache_fault or word == "fault"
+  m.unsettles_cache = m.unsettles_cache or word == "unsettled"
+  m.verifies_cache = m.verifies_cache or m.injects_cache_fault or word == "verify"
+  m.reports_cache = m.reports_cache or m.verifies_cache or word == "report"
+}
+
+/// Whether the next comparison still needs to inject a fault for `--cache-fault`.
+export positional fn needs_cache_fault(m: &Shell) -> bool { return m.injects_cache_fault and not m.cache_fault_found }
+
+/// Reports a mismatch between a cached result and a fresh one. Set [injected] when `--cache-fault` caused it.
+export positional fn cache_differs(m: &Shell, injected: bool) {
+  if injected { m.cache_fault_found = true }
+  m.cache_wrong = true
+  warn(if injected then "puckc: the changed byte of a cached result was found, as it has to be\n"
+      else "puckc: a cached result is not what its sources give. It was made again. Report a minimal program\n")
+}
+
+/// The exit code of a command that would end with [code], once it has made all that it compares with what was cached.
+export positional fn cache_judged(m: &Shell, code: u32) -> u32 {
+  if m.cache_wrong { return max(code, CommandLine.failed) }
+  if not m.needs_cache_fault() { return code }
+  warn("puckc: nothing that was cached was compared, so no byte of it was changed\n")
+  return max(code, CommandLine.failed)
+}
+
+/// The arguments with which another `puckc` has the same cores as this one, writes where this one may, is told and
+/// guards as this one is and does the same with the same cache, each with a NUL behind it. A command that starts
+/// `puckc` hands it these, or [held_places] where its own words say how many cores it has.
+export positional fn held(m: &Shell) -> [u8] { return m.held_besides("") }
+
+/// The same without what [line], the words of a command as one text, says itself: an option stands once.
+export positional fn held_besides(m: &Shell, line: [u8]) -> [u8] {
+  let cores = if m.most == 0 or is_said(line, CommandLine.opt_cores.name) then ""
+      else m.room.joined(["--cores\0", m.room.decimal(m.most), "\0"])
+  let within = if m.within == "" or is_said(line, CommandLine.opt_within.name) then ""
+      else m.room.joined(["--within\0", m.within, "\0"])
+  return m.room.joined([cores, within, m.settings_besides(line), m.cache_besides(line)])
+}
+
+/// Those of them that are not the cores.
+export positional fn held_places(m: &Shell) -> [u8] {
+  let within = if m.within == "" then "" else m.room.joined(["--within\0", m.within, "\0"])
+  return m.room.joined([within, m.held_settings(), m.held_cache()])
+}
+
+/// Those of them that say how it works and tells of itself: `--memory`, `--guard`, `--hashes` and `--processor`.
+export positional fn held_settings(m: &Shell) -> [u8] { return m.settings_besides("") }
+
+positional fn is_said(line: [u8], name: [u8]) -> bool { return Texts.find(text = line, part = name) != none }
+
+positional fn settings_besides(m: &Shell, line: [u8]) -> [u8] {
+  let memory: [u8] = if m.tells_memory and not is_said(line, CommandLine.opt_memory.name) then "--memory\0" else ""
+  let guard: [u8] = if m.guards and not is_said(line, CommandLine.opt_guard.name) then "--guard\0" else ""
+  let hashes = if m.hashes == "" or is_said(line, CommandLine.opt_hashes.name) then ""
+      else m.room.joined(["--hashes\0", m.hashes, "\0"])
+  let is_least = m.lessens and not is_said(line, CommandLine.opt_processor.name)
+  let processor: [u8] = if is_least then "--processor\0least\0" else ""
+  let trace = if m.traced == "" or is_said(line, CommandLine.opt_trace_behind.name) then ""
+      else m.room.joined([CommandLine.opt_trace_behind.name, "\0", m.traced, "\0"])
+  return m.room.joined([memory, guard, hashes, processor, trace])
+}
+
+/// Those of them that are of the cache.
+export positional fn held_cache(m: &Shell) -> [u8] { return m.cache_besides("") }
+
+positional fn cache_besides(m: &Shell, line: [u8]) -> [u8] {
+  let does: [u8] = if m.injects_cache_fault then CommandLine.opt_cache_fault.name
+      else if m.verifies_cache then CommandLine.opt_cache_verify.name
+      else if m.reports_cache then CommandLine.opt_cache_report.name
+      else ""
+  let unsettled = CommandLine.opt_cache_unsettled.name
+  let told = m.room.joined([
+    if does == "" or is_said(line, does) then "" else m.room.joined([does, "\0"]),
+    if not m.unsettles_cache or is_said(line, unsettled) then "" else m.room.joined([unsettled, "\0"])
+  ])
+  if m.shared == "" or is_said(line, CommandLine.opt_cache_at.name) { return told }
+  return m.room.joined([told, "--cache-at\0", m.shared, "\0"])
+}
+
+/// The folder of the build cache of a command that writes to the folder [out], or nothing if there is none: the shared
+/// one, or a folder of its own under [out]. Nothing is made there.
+export positional fn cache_at(m: &Shell, out: [u8]) -> [u8] {
+  if m.shared != "" or out == "" { return m.shared }
+  return m.room.joined([out, "/cache"])
+}
+
+/// [cache_at] for whoever uses the cache. One that is new or empty is made and marked ([claim]), since a landing takes
+/// caches away, and whoever writes there first may be any of its users.
+export positional fn cache_in(m: &Shell, out: [u8]) -> [u8] {
+  let folder = m.cache_at(out)
+  if folder != "" and not m.only_reads_cache { let _ = m.mark_made(folder) }
+  return folder
+}
+
+/// The value of the variable [name] of the environment, or nothing.
+export positional fn variable(m: &Shell, name: [u8]) -> [u8] {
+  let there = Os.variable(name = ended(name, stack([u8; 1024])), to = stack([u8; 1 << 17])) else { return "" }
+  return m.room.copy(there)
+}
+
+/// The name of the variable number [nth], from 0 on, among those of the environment whose names begin with [front], or
+/// nothing behind the last. Its value stays unread.
+export positional fn variable_named(m: &Shell, front: [u8], nth: u32) -> [u8] {
+  // A unit of UTF-16 takes three bytes at most, and Windows gives at most 256 of them here.
+  let there = Os.variable_named(start = m.start, front = front, nth = nth, to = stack([u8; 768])) else { return "" }
+  return m.room.copy(there)
+}
+
+/// The path of the program [name] in the first folder of `PATH` that has it, or nothing.
+export positional fn find_program(m: &Shell, name: [u8]) -> [u8] {
+  let rest = stack(Texts.Cursor(rest = m.variable("PATH")))
+  while rest.rest != "" bound greatest(u32) {
+    let entry = rest.read_part(if Os.system == "win" then ';' else ':')
+    let folder = if Os.system == "win" then unquoted(entry) else entry
+    if folder == "" { continue }
+    let path = m.whole(m.room.joined([folder, "/", name, Os.suffix]))
+    if is_file(path) { return path }
+  }
+  return ""
+}
+
+// Some Windows installers quote a PATH entry that contains spaces.
+positional fn unquoted(entry: [u8]) -> [u8] {
+  if length(entry) >= 2 and entry[0] == '"' and entry[length(entry) - 1] == '"' { return entry[1..length(entry) - 1] }
+  return entry
+}
+
+example {
+  unquoted("\"C:\\Program Files\\Git\\cmd\"") == "C:\\Program Files\\Git\\cmd"
+  unquoted("C:/bin") == "C:/bin" and unquoted("\"\"") == ""
+}
+
+// [text] with the NUL that the system wants behind it. A text that is too long becomes an empty one, which names nothing.
+positional fn ended(text: [u8], to: &[u8; 1024]) -> ptr {
+  let n = if length(text) > longest then 0 else length(text)
+  Views.copy(to = to, from = text[0..n]) else { return address(to) }
+  to[n] = 0 else { return address(to) }
+  return address(to)
+}
+
+/// Whether there is a file at [path].
+export positional fn is_file(path: [u8]) -> bool {
+  let file = Os.open_read(path = ended(path, stack([u8; 1024])))
+  if file == 0 { return false }
+  Os.close(file = file)
+  return not is_folder(path)
+}
+
+/// Whether there is a folder at [path].
+export positional fn is_folder(path: [u8]) -> bool {
+  return Os.is_directory(path = ended(if path == "" then "." else path, stack([u8; 1024])))
+}
+
+/// Why [read], [write], [replace] or [make_folder] failed last, or what [heed] heard, in a few words.
+export positional fn why(m: &Shell) -> [u8] {
+  if m.lacks() { return "the system gives no memory" }
+  if m.refused == outside { return m.room.joined(["it lies outside of `", m.within, "`, where alone this may write"]) }
+  return m.room.copy(SystemErrors.why(m.refused, Os.system == "win", stack([u8; SystemErrors.longest])))
+}
+
+// What [Shell.refused] says of a file outside of [Shell.within]. No system has this number.
+const outside: u32 = greatest(u32)
+
+/// Has [why] say what the system said last, for somebody who asked it himself. It has to follow at once.
+export positional fn heed(m: &Shell) { m.refused = Os.last_error() }
+
+/// Has [why] say what the system said with the number [code] to another thread.
+export positional fn refuse(m: &Shell, code: u32) { m.refused = code }
+
+// What the system said last to somebody who asked for [path]. Of the folders on the way it had refused one with
+// [above], or none if that is 0: then that says more than that the path leads nowhere.
+positional fn said_of(path: [u8], above: u32) -> u32 {
+  // Of a path that is too long Windows only says that it leads nowhere.
+  if length(path) > longest or (Os.absent() and length(path) > Os.longest_path) { return Os.too_long }
+  return if above != 0 and Os.absent() then above else Os.last_error()
+}
+
+/// A file that is read from its start on, a part at a time.
+export struct File {
+  own: u64
+  left: u64  /// How many bytes come after those that were read.
+  refused: u32  // What the system said if it did not give the file or a part of it, or 0.
+}
+
+/// Opens [f] at the start of the file at [path]. Returns whether it can be read, and then [close_file] has to follow.
+export positional fn open_file(f: &File, path: [u8]) -> bool {
+  f.own = Os.open_read(path = ended(path, stack([u8; 1024])))
+  f.refused = if f.own == 0 then said_of(path, 0) else 0
+  if f.own == 0 { return false }
+  if let bytes = Os.file_size(file = f.own) {
+    f.left = bytes
+    return true
+  }
+  f.refused = Os.last_error()
+  f.close_file()
+  return false
+}
+
+/// Gives back what [open_file] took.
+export positional fn close_file(f: &File) { Os.close(file = f.own) }
+
+/// Reads as many bytes as [to] has room for. Returns whether there were as many.
+export positional fn fill(f: &File, to: &[u8]) -> bool {
+  var at: u64 = 0
+  while at < length(to) bound greatest(u32) {
+    let rest = &to[at..] else { break }
+    let got = Os.read(file = f.own, to = &rest) else {
+      f.refused = Os.last_error()
+      return false
+    }
+    if got == 0 { return false }
+    at = sat(at + got)
+  }
+  f.left = sat(f.left - at)
+  return true
+}
+
+/// What the file at [path] holds, or `none` if it cannot be read ([why]).
+export positional fn read(m: &Shell, path: [u8]) -> [u8]? {
+  let file = stack(File)
+  if not file.open_file(path) {
+    m.refused = file.refused
+    return none
+  }
+  let bytes = file.left
+  let made: &[u8] = m.room.zeros(bytes)
+  let is_whole = length(made) == bytes and file.fill(&made)
+  file.close_file()
+  if not is_whole {
+    m.refused = file.refused
+    return none
+  }
+  return made
+}
+
+// After how many seconds [read_cached] notes once more that somebody took a file.
+const mark_after: u64 = 21600
+
+const mapped = "/proc/self/maps"
+const most_mapped = "/proc/sys/vm/max_map_count"
+
+/// Says which limit was met where the system gave no memory, if that is the one on how many parts the memory of a
+/// process can have: Linux refuses more of it then however much is free. It takes no memory itself.
+export fn say_limit() {
+  let count = lines_in(mapped)
+  let most = number_in(most_mapped)
+  if most == 0 or count + most / 64 < most { return }
+  warn("puckc: the memory of this process has ")
+  warn(Texts.decimal(count, stack([u8; Texts.longest_number])))
+  warn(" parts, and `vm.max_map_count` allows ")
+  warn(Texts.decimal(most, stack([u8; Texts.longest_number])))
+  warn("\n")
+}
+
+// How many lines the file at [path] has, or 0 if there is none. Those of the system do not say how long they are.
+positional fn lines_in(path: [u8]) -> u32 {
+  let file = Os.open_read(path = ended(path, stack([u8; 1024])))
+  if file == 0 { return 0 }
+  let part = stack([u8; 4096])
+  var count: u32 = 0
+  while true bound greatest(u32) {
+    let got = Os.read(file = file, to = &part) else 0
+    if got == 0 { break }
+    count = sat(count + count(for byte in part[0..min(got, length(part))] where byte == '\n'))
+  }
+  Os.close(file = file)
+  return count
+}
+
+// The number that the file at [path] begins with, or 0.
+positional fn number_in(path: [u8]) -> u32 {
+  let file = Os.open_read(path = ended(path, stack([u8; 1024])))
+  if file == 0 { return 0 }
+  let part = stack([u8; 64])
+  let got = Os.read(file = file, to = &part) else 0
+  Os.close(file = file)
+  let text: [u8] = part[0..min(got, length(part))]
+  let digits = first_position(for byte in text where not Texts.is_digit(c = byte)) else length(text)
+  let number = Texts.parse_u64(text = text[0..digits] else "") else 0
+  return clamp(number)
+}
+
+/// Notes that a command takes the file at [path] from the cache, so that [unused] knows. The time of reading would not
+/// do, as many systems do not keep it.
+export positional fn mark(path: [u8]) {
+  if (unused(path) else 0) > mark_after { Os.mark(path = ended(path, stack([u8; 1024]))) }
+}
+
+/// Tells the versions of the file or folder at [path] apart by its time and size ([Os.version]). It is 0 for nothing.
+export positional fn version(path: [u8]) -> u128 {
+  return Os.version(path = ended(path, stack([u8; 1024]))) else 0
+}
+
+/// For how many seconds nobody wrote the file at [path] or took it, to some hours, or `none` if there is none.
+export positional fn unused(path: [u8]) -> u64? {
+  let last = Os.marked(path = ended(path, stack([u8; 1024]))) else { return none }
+  return sat(u64(max(Os.now().unix_seconds(), 0)) - last)
+}
+
+/// Does [read] for a file of the cache, and [mark]s it.
+export positional fn read_cached(m: &Shell, path: [u8]) -> [u8]? {
+  let bytes = m.read(path) else { return none }
+  mark(path)
+  return bytes
+}
+
+/// Makes the folders that [path] names on its way to its last part.
+export positional fn make_folders(path: [u8]) { let _ = folders_of(path) }
+
+// Does [make_folders], and returns what the system said of the first folder that it did not make, or 0 if all of them
+// are there.
+positional fn folders_of(path: [u8]) -> u32 {
+  var refused: u32 = 0
+  for i in 1..length(path) {
+    if path[i] != '/' { continue }
+    let one = path[0..i] else { break }
+    if Os.make_dir(path = ended(one, stack([u8; 1024]))) { continue }
+    let said = Os.last_error()
+    // The root of a disk cannot be made, and is there.
+    if refused == 0 and not is_folder(one) { refused = said }
+  }
+  return refused
+}
+
+/// Makes the folder at [path], and those on the way there. Returns `false` if it was there already or cannot be made
+/// ([why]).
+export positional fn make_folder(m: &Shell, path: [u8]) -> bool {
+  let above = folders_of(path)
+  if Os.create_dir(path = ended(path, stack([u8; 1024]))) { return true }
+  m.refused = said_of(path, above)
+  return false
+}
+
+/// The same, and the name of each folder that it makes lies on the disk when it returns, if the system can do that.
+export positional fn make_lasting_folders(path: [u8]) {
+  var from: u32 = 0
+  for i in 1..length(path) {
+    if path[i] != '/' { continue }
+    let made = path[0..i] else { break }
+    let above = path[0..max(from, 1)] else { break }
+    if Os.create_dir(path = ended(made, stack([u8; 1024]))) {
+      let _ = Os.sync_dir(path = ended(above, stack([u8; 1024])))
+    }
+    from = i
+  }
+}
+
+/// Whether the command got no memory for something. Then what it makes can lack a part, so it writes no more files, and
+/// ends with that.
+export positional fn lacks(m: &Shell) -> bool { return m.system.lacks != 0 }
+
+// For how long a file waits for its place while another program has the one there open. Windows lets nobody take the
+// place of a file until then, and the node opens the file `edit` of a run every 5 ms. The store waits as long
+// (`spec/release.md` §4).
+const patience: Durations.Duration = Durations.milliseconds(500)
+
+/// Puts [bytes] in the place of what is at [path], in one step, with the folders on its way. [runs] makes it a program.
+/// Who could open the file before can open the new one, and nobody else. When this returns, the new one lies on the
+/// disk, so that a power cut leaves the one or the other. It waits a moment for who reads what is there. If it returns
+/// `false`, [why] says the reason.
+export positional fn write(m: &Shell, path: [u8], bytes: [u8], runs: bool) -> bool {
+  return m.placed(path, bytes, runs, true, patience, "")
+}
+
+/// The same for a program of which processes can run, this one too. Windows lets nobody take the place of the file of
+/// such a program, but lets it be moved. So then it goes to [aside], on the same disk, and they run on from there.
+export positional fn write_program(m: &Shell, path: [u8], bytes: [u8], aside: [u8]) -> bool {
+  return m.placed(path, bytes, true, true, patience, aside)
+}
+
+/// The same for a file of the cache, which says itself whether it is whole, with a digest that who reads it looks at.
+/// So nobody waits until it lies on the disk, or for who reads what is there. If it cannot be written, as where Windows
+/// lets nobody take the place of a file that another command reads just then, the command goes on and says so: the one
+/// before stays whole, and what is missing is made again another time.
+export positional fn write_cached(m: &Shell, path: [u8], bytes: [u8]) {
+  if m.only_reads_cache or m.placed(path, bytes, false, false, Durations.Duration(), "") { return }
+  warn(m.room.joined(["puckc: `", path, "` could not be written, so it is made again next time: ", m.why(), "\n"]))
+}
+
+/// The same for a file that has to be there: it waits for who reads the one before, and returns whether it is written.
+export positional fn replace(m: &Shell, path: [u8], bytes: [u8]) -> bool {
+  return m.placed(path, bytes, false, false, patience, "")
+}
+
+// `DurableFiles` of the host has a way of its own to do this. Its drafts lie under `tmp/` of one store, whose lock
+// says who may write and clears what a crash left, and are flushed with all folders above them. Here a draft lies
+// beside its file in any folder, and is flushed only if it [lasts]. What is left to share are the calls of [Os].
+positional fn placed(
+  m: &Shell,
+  path: [u8],
+  bytes: [u8],
+  runs: bool,
+  lasts: bool,
+  waits: Durations.Duration,
+  aside: [u8],
+) -> bool {
+  if m.lacks() { return false }
+  // What is cached can lie elsewhere, and is not of the program.
+  if lasts and not m.may_write(path) {
+    m.refused = outside
+    return false
+  }
+  let above = folders_of(path)
+  // What the timer shows tells the draft apart from that of another command.
+  let draft = m.room.joined([path, m.room.joined([".", m.room.decimal(Os.timer().nanoseconds), ".new"])])
+  let at = ended(draft, stack([u8; 1024]))
+  let to = ended(path, stack([u8; 1024]))
+  let file = Os.open_like(path = at, like = to)
+  if file == 0 {
+    m.refused = said_of(draft, above)
+    return false
+  }
+  let is_whole = Os.write(file = file, bytes = bytes) and (not lasts or Os.sync(file = file))
+  if not is_whole { m.heed() }
+  Os.close(file = file)
+  if runs { let _ = Os.make_executable(path = at) }
+  if is_whole {
+    if m.moved(at, to, lasts, waits) { return not lasts or m.keeps_name(path) }
+    if aside != "" and Os.in_use() {
+      make_folders(aside)
+      let there = ended(aside, stack([u8; 1024]))
+      // Between the two moves nothing lies at [path], so all that takes time is done before.
+      if m.moved(to, there, false, waits) {
+        if m.moved(at, to, lasts, waits) { return not lasts or m.keeps_name(path) }
+        let refused = m.refused
+        let _ = m.moved(there, to, false, waits)
+        m.refused = refused
+      }
+    }
+  }
+  let _ = Os.remove(path = at)
+  return false
+}
+
+// Has the name of the new file at [path] lie on the disk. Some file systems cannot do that for a folder, and there
+// nothing more can be done.
+positional fn keeps_name(m: &Shell, path: [u8]) -> bool {
+  let above = Paths.folder_of(path)
+  let folder = if above == "" then "." else above
+  if Os.sync_dir(path = ended(folder, stack([u8; 1024]))) or Os.no_directory_sync() { return true }
+  m.heed()
+  return false
+}
+
+// Moves the file at [from] to [to], and waits up to [waits] for who has one of them open.
+positional fn moved(m: &Shell, from: ptr, to: ptr, lasts: bool, waits: Durations.Duration) -> bool {
+  let until = Os.timer().plus(waits)
+  while true unbounded {
+    let is_there = if lasts then Os.rename(from = from, to = to) else Os.replace(from = from, to = to)
+    if is_there { return true }
+    m.heed()
+    if not Os.in_use() or not Os.timer().is_before(until) { return false }
+    Os.sleep_ms(milliseconds = 1)
+  }
+  return false
+}
+
+/// Whether the command may write to [path] ([Shell.within]).
+export positional fn may_write(m: &Shell, path: [u8]) -> bool {
+  return m.within == "" or is_under(m.whole(path), m.within)
+}
+
+// Whether the command may take away what lies at [path]. The cache that several checkouts share is nobody's own.
+positional fn may_remove(m: &Shell, path: [u8]) -> bool {
+  if m.may_write(path) or (m.shared != "" and is_under(m.whole(path), m.shared)) { return true }
+  warn(m.room.joined(["cannot remove `", path, "`: it lies outside of `", m.within, "`, where alone this may write\n"]))
+  return false
+}
+
+// Whether [path] is [folder] or lies in it, both from the root on.
+positional fn is_under(path: [u8], folder: [u8]) -> bool {
+  let n = length(folder)
+  // Windows takes `d:` for `D:`, and names in any case.
+  let front = path[0..n] else ""
+  let is_front = if Os.system == "win" then Texts.is_same_word(a = front, b = folder) else front == folder
+  return is_front and (path[n] else '/') == '/'
+}
+
+example {
+  is_under("/a/b", "/a/b") and is_under("/a/b/c", "/a/b")
+  not is_under("/a/bc", "/a/b") and not is_under("/a", "/a/b")
+}
+
+/// Makes the files under [to] those under [from]: it writes what differs and then takes away what [from] does not have,
+/// but leaves alone what lies at the paths [left] below them. The command must hold [to] ([claim]) where something is
+/// taken away. Returns `false` where [from] has no file, and then nothing is taken away, and once something could not
+/// be read, written or taken away.
+export positional fn mirror(m: &Shell, from: [u8], to: [u8], left: [[u8]]) -> bool {
+  let files = stack(Lists.List(Path))
+  if not m.list_all(from, "", &files) { return false }
+  var has_file = false
+  for one in files.used() {
+    let rest = one.text[length(from)..] else { return false }
+    if any(for skipped in left { skipped == rest }) { continue }
+    let mark = m.arena.mark()
+    let bytes = m.read(one.text) else { return false }
+    let path = m.room.joined([to, rest])
+    var same = false
+    if let before = m.read(path) { same = before == bytes }
+    if not same and not m.write(path, bytes, false) { return false }
+    has_file = true
+    m.arena.reset(mark)
+  }
+  if not has_file { return false }
+  let there = stack(Lists.List(Path))
+  if not m.list_all(to, "", &there) { return false }
+  for one in there.used() {
+    let rest = one.text[length(to)..] else { return false }
+    if any(for skipped in left { skipped == rest }) or is_file(m.room.joined([from, rest])) { continue }
+    if not m.remove_files(stack([one])) { return false }
+  }
+  return true
+}
+
+/// Takes the file at [path] away. Where it matters that it is gone, [remove_files] says why one is not.
+export positional fn remove(path: [u8]) { let _ = Os.remove(path = ended(path, stack([u8; 1024]))) }
+
+/// Takes [files] away, and waits a moment for who has one of them open. One that is not there is gone. Each must lie in
+/// a folder that the command holds ([claim]). Returns `false` once it said which one stays, and then those behind it
+/// stay too.
+export positional fn remove_files(m: &Shell, files: [Path]) -> bool {
+  for one in files {
+    if not m.may_remove(one.text) { return false }
+    let at = ended(one.text, stack([u8; 1024]))
+    if Os.version(path = at) == none and Os.absent() { continue }
+    if not m.is_held(one.text) {
+      warn(m.room.joined(["cannot remove `", one.text, "`: it lies in no folder that this command holds\n"]))
+      return false
+    }
+    let until = Os.timer().plus(patience)
+    while not Os.remove(path = at) and not Os.absent() unbounded {
+      m.heed()
+      if Os.in_use() and Os.timer().is_before(until) {
+        Os.sleep_ms(milliseconds = 1)
+        continue
+      }
+      warn(m.room.joined(["cannot remove `", one.text, "`: ", m.why(), "\n"]))
+      return false
+    }
+  }
+  return true
+}
+
+/// Takes the folder at [path] away with all that lies in it. It goes by the rules of [list_to_remove], and where those
+/// hold it back it leaves all as it was. A file that somebody has open stays, and the rest goes. Returns `false` once
+/// it said why the folder is still there, with the first thing in it that stays.
+///
+/// A program can leave paths there that are longer than a command takes. A folder with such a path in it first moves
+/// right into [path], and it stays there where something holds this back.
+export positional fn remove_all(m: &Shell, path: [u8]) -> bool {
+  if not m.is_own(path) { return false }
+  if not is_folder(path) and not is_file(path) { return true }
+  if not m.claim(path) { return false }
+  let folders = stack(Lists.List(Path))
+  let files = stack(Lists.List(Path))
+  let roots = stack(Lists.List(Path))
+  m.room.push(&roots, Path(text = path))
+  var next: u32 = 0
+  while next < roots.count bound greatest(u32) {
+    let root = roots.used()[next] else { break }
+    next += 1
+    let deep = stack(Lists.List(Path))
+    if not m.walk(root.text, &folders, &files, &deep) { return false }
+    for one in deep.used() {
+      // A root lies as high as it can.
+      if one.text == root.text { return m.is_too_deep(one.text) }
+      let to = m.free_name(path, roots.count)
+      if not m.moved(ended(one.text, stack([u8; 1024])), ended(to, stack([u8; 1024])), false, patience) {
+        warn(m.room.joined(["cannot move the folder `", one.text, "` to `", to, "`: ", m.why(), "\n"]))
+        return false
+      }
+      m.room.push(&roots, Path(text = to))
+    }
+  }
+  if m.lacks() { return false }
+  var is_gone = true
+  for one in files.used() {
+    // Only the first that stays is waited for and named: a folder can have thousands.
+    if is_gone { is_gone = m.remove_files(stack([one])) } else { remove(one.text) }
+  }
+  // What lies in a folder comes behind it.
+  while true bound greatest(u32) {
+    let one = folders.pop() else { break }
+    let at = ended(one.text, stack([u8; 1024]))
+    // The marker and the lock go last, and only where all else has gone, so that what stays can be taken away later.
+    if is_gone {
+      m.let_go(one.text)
+      remove(m.room.joined([one.text, "/", held_file]))
+      remove(m.room.joined([one.text, "/", made_file]))
+    }
+    if Os.remove_dir(path = at) or Os.absent() or not is_gone { continue }
+    m.heed()
+    warn(m.room.joined(["cannot remove the folder `", one.text, "`: ", m.why(), "\n"]))
+    is_gone = false
+  }
+  return is_gone
+}
+
+// A short path right in [folder] at which nothing lies: the first from the number [from] on.
+positional fn free_name(m: &Shell, folder: [u8], from: u32) -> [u8] {
+  var number: u64 = from
+  while true unbounded {
+    let to = m.room.joined([folder, "/~", m.room.decimal(number)])
+    if m.lacks() or (Os.version(path = ended(to, stack([u8; 1024]))) == none and Os.absent()) { return to }
+    sat(number += 1)
+  }
+  return ""
+}
+
+// Says that something in [folder] has a path that is too long, and returns `false`.
+positional fn is_too_deep(m: &Shell, folder: [u8]) -> bool {
+  m.refused = Os.too_long
+  m.say_listed("cannot reach all in the folder `", folder, m.room.joined(["`: ", m.why()]))
+  return false
+}
+
+// Whether a command can open [path] and, if it is a folder, list it. Windows counts from the root on, and puts two
+// units behind the path of what it lists.
+positional fn is_in_reach(m: &Shell, path: [u8]) -> bool {
+  let is_short = length(m.here) + length(path) + 3 <= Os.longest_path
+  return length(path) <= longest and (is_short or length(m.whole(path)) + 2 <= Os.longest_path)
+}
+
+// Why no command takes files away in [folder], or nothing. All three are whole paths, and [home] can be nothing.
+positional fn forbidden(folder: [u8], here: [u8], home: [u8]) -> [u8] {
+  if length(folder) <= 1 or (length(folder) <= 3 and (folder[1] else '/') == ':') { return "it is the root of a disk" }
+  if is_under(here, folder) { return "it is the folder that the command works in, or holds it" }
+  if home != "" and is_under(home, folder) { return "it is a home folder, or holds one" }
+  return ""
+}
+
+example {
+  forbidden("/", "/w", "/h") != "" and forbidden("C:/", "/w", "/h") != "" and forbidden("", "/w", "/h") != ""
+  forbidden("/w", "/w", "/h") != "" and forbidden("/w", "/w/below", "/h") != ""
+  forbidden("/h", "/w", "/h") != "" and forbidden("/home", "/w", "/home/a") != ""
+  forbidden("/w/out", "/w", "/h") == "" and forbidden("/h/out", "/w", "/h") == ""
+  forbidden("/w/out", "/w", "") == ""
+}
+
+positional fn digest_of(path: [u8]) -> u64 {
+  let digest = stack([u8; Xxh128.digest_bytes])
+  Xxh128.hash(data = path, out = digest)
+  return load(u64, digest[0..size(u64)])
+}
+
+// Whether [path], or a folder that it lies in, is one that the command holds.
+positional fn is_held(m: &Shell, path: [u8]) -> bool {
+  let all = m.whole(path)
+  for end in 1..=length(all) {
+    if end != length(all) and (all[end] else '/') != '/' { continue }
+    let one = digest_of(all[0..end] else "")
+    for held in m.claims[0..min(m.claimed, most_claims)] { if held.lock != 0 and held.folder == one { return true } }
+  }
+  return false
+}
+
+// Gives up the folder [folder], if the command holds it itself.
+positional fn let_go(m: &Shell, folder: [u8]) {
+  let one = digest_of(m.whole(folder))
+  for k in 0..min(m.claimed, most_claims) {
+    if m.claims[k].lock == 0 or m.claims[k].folder != one { continue }
+    Os.close(file = m.claims[k].lock)
+    m.claims[k] = Claim()
+  }
+}
+
+// Whether nothing lies in [folder] but a marker and a lock, or `none` once it said why that cannot be seen.
+positional fn holds_nothing(m: &Shell, folder: [u8]) -> bool? {
+  let there = stack(Lists.List(Path))
+  if not m.seek(folder, .files, &there) or not m.seek(folder, .folders, &there) or not m.seek(folder, .links, &there) {
+    return none
+  }
+  return there.count == 0
+}
+
+/// Marks the folder at [folder] as one that `puckc` made, and makes it, if it is not there or nothing lies in it. A
+/// command calls this before it first writes into a folder that it takes away later. One that holds files and no marker
+/// stays unmarked. Returns whether it is marked.
+export positional fn mark_made(m: &Shell, folder: [u8]) -> bool {
+  let marker = m.room.joined([folder, "/", made_file])
+  if is_file(marker) { return true }
+  if is_folder(folder) and not (m.holds_nothing(folder) else false) { return false }
+  make_folders(m.room.joined([folder, "/"]))
+  return m.write(
+    marker,
+    m.room.joined(["made by `puckc ", m.command, "`, which may take away what lies here\n"]),
+    false,
+  )
+}
+
+// What [claim] says of the folder [named], whose whole path is [all], that holds files and no marker.
+positional fn unmarked(room: &Supplies.Supply, named: [u8], all: [u8]) -> [u8] {
+  return room.joined([
+    "cannot take files away in `", named, "`: it holds files and no `", made_file,
+    "`, so `puckc` did not make it, or made it before it marked folders. Nothing was touched.\n",
+    "Do one of these two:\n",
+    "1. If `puckc` made this folder and you put nothing of your own into it: put an empty file at `", all, "/",
+    made_file, "`, and run the command again.\n", "2. Else move the folder away, or remove it yourself.\n",
+    "A store under `out/run` holds the saves of its worlds: removing it removes them.\n"
+  ])
+}
+
+example {
+  let arena = stack(Arenas.Arena)
+  arena.over(stack([u8; 4096])) == true
+  let room = stack(Supplies.Supply)
+  room.open(&arena.source)
+  let said = unmarked(&room, "out/run/w", "/c/out/run/w")
+  Texts.find(text = said, part = "`out/run/w`") != none
+  Texts.find(text = said, part = "put an empty file at `/c/out/run/w/puck-made`, and run") != none
+  Texts.find(text = said, part = "move the folder away, or remove it yourself") != none
+  Texts.find(text = said, part = "removing it removes them") != none
+}
+
+/// Has the command hold [folder], in which it then may take files away, until it ends. The folder is one that `puckc`
+/// made: it holds [made_file], or nothing lies in it, or it lies in a folder that the command holds already. It is made
+/// if it is not there. No root of a disk, home folder, checkout or folder that the command works in is ever held.
+/// Returns `false` once it said why not; then nothing was touched.
+export positional fn claim(m: &Shell, folder: [u8]) -> bool {
+  if folder == "" {
+    warn("cannot take files away: no folder is named\n")
+    return false
+  }
+  let all = m.whole(folder)
+  var home = m.variable("HOME")
+  if home == "" { home = m.variable("USERPROFILE") }
+  var why = forbidden(all, m.here, if home == "" then "" else m.whole(home))
+  if why == "" and is_file(m.room.joined([all, "/src/std/memory/memory.puck"])) { why = "it is a checkout" }
+  if why != "" {
+    warn(m.room.joined(["cannot take files away in `", folder, "`: ", why, ". Nothing was touched\n"]))
+    return false
+  }
+  if not m.is_own(folder) { return false }
+  if m.is_held(folder) { return true }
+  if is_file(folder) and not is_folder(folder) {
+    warn(m.room.joined(["cannot take files away in `", folder, "`: it is a file\n"]))
+    return false
+  }
+  if not m.mark_made(folder) {
+    // A folder with nothing in it takes a marker, so here the marker could not be written.
+    m.heed()
+    if m.holds_nothing(folder) == true {
+      warn(m.room.joined(["cannot write `", all, "/", made_file, "`: ", m.why(), ". Nothing was touched\n"]))
+    } else {
+      warn(unmarked(&m.room, folder, all))
+    }
+    return false
+  }
+  let lock = Os.lock_file(path = ended(m.room.joined([folder, "/", held_file]), stack([u8; 1024])))
+  if lock == 0 {
+    m.heed()
+    warn(m.room.joined(["cannot take files away in `", folder, "`: another command holds it (", m.why(), ")\n"]))
+    return false
+  }
+  let k = m.claimed % most_claims
+  if m.claims[k].lock != 0 { Os.close(file = m.claims[k].lock) }
+  m.claims[k] = Claim(folder = digest_of(all), lock = lock)
+  m.claimed = wrap(m.claimed + 1)
+  return true
+}
+
+/// Takes the folder at [path] away if it is empty.
+export positional fn remove_folder(path: [u8]) { let _ = Os.remove_dir(path = ended(path, stack([u8; 1024]))) }
+
+// Where the names of a folder go.
+struct Names { shell: ptr folder: ptr to: ptr hides: bool }
+
+fn put_name(given: ptr, name: ptr) {
+  let n = &view_from_pointer(&[Names], given, 1)[0]
+  let m = &view_from_pointer(&[Shell], n.shell, 1)[0]
+  let to = &view_from_pointer(&[Lists.List(Path)], n.to, 1)[0]
+  let folder = view_from_pointer([Path], n.folder, 1)[0].text
+  let front = if folder == "" then "" else m.room.joined([folder, "/"])
+  // No system has a name that long, and a list without the entry would say that it is not there.
+  let entry = Bytes.borrow_c_string(p = name) else { fault("the name of an entry of a folder has no end") }
+  if n.hides and (entry == made_file or entry == held_file) { return }
+  m.room.push(&to, Path(text = m.room.joined([front, entry])))
+}
+
+// What a folder is asked for.
+enum Sought { files folders links }
+
+// Puts the paths of what is [sought] right in [folder] behind [to]. Returns `false` once it said that the folder cannot
+// be read. One that is not there has nothing in it.
+positional fn seek(m: &Shell, folder: [u8], sought: Sought, to: &Lists.List(Path)) -> bool {
+  let named = stack([Path; 1])
+  named[0] = Path(text = folder)
+  let n = stack(Names)
+  n.shell = address(m)
+  n.folder = address(named)
+  n.to = address(to)
+  n.hides = sought == .files
+  let at = ended(if folder == "" then "." else folder, stack([u8; 1024]))
+  let is_whole = match sought {
+    files { Os.each_file(path = at, given = address(n), visit = address(put_name)) }
+    folders { Os.each_directory(path = at, given = address(n), visit = address(put_name)) }
+    links { Os.each_link(path = at, given = address(n), visit = address(put_name)) }
+  }
+  m.heed()
+  // Windows says of a path that is too long only that it leads nowhere, and counts from the root on.
+  let is_long = length(folder) > longest or (Os.absent() and length(m.whole(folder)) + 2 > Os.longest_path)
+  if is_long { m.refused = Os.too_long }
+  if is_whole and not is_long and not m.lacks() { return true }
+  m.say_listed("cannot read the folder `", folder, m.room.joined(["`: ", m.why()]))
+  return false
+}
+
+// The digests of the last things that [list] said, of which [next] gives way first. `run` looks for edits again and again.
+struct Listed { next: u32 last: [u64; 7] }
+cell listed
+
+// Says these three, unless it did so a moment ago.
+positional fn say_listed(m: &Shell, first: [u8], path: [u8], last: [u8]) {
+  let digest = stack([u8; Xxh128.digest_bytes])
+  let text = m.room.joined([first, if path == "" then "." else path, last, "\n"])
+  Xxh128.hash(data = text, out = digest)
+  let own = load(u64, digest[0..size(u64)])
+  let before = &Listed(address(listed))
+  if any(for one in before.last { one == own }) { return }
+  before.last[before.next % length(before.last)] = own
+  before.next = wrap(before.next + 1)
+  warn(text)
+}
+
+/// Puts the paths of the files right in [folder], or with [folders] those of the folders there, behind [to]. The marker
+/// and the lock of a folder ([claim]) are never among the files. A link to another folder is none of both, and with
+/// [folders] this says that it met one. A folder that is not there has nothing in it. Returns `false` once it said that
+/// it cannot read all of the names: then nobody knows what lies there.
+export positional fn list(m: &Shell, folder: [u8], folders: bool, to: &Lists.List(Path)) -> bool {
+  if not folders { return m.seek(folder, .files, &to) }
+  let links = stack(Lists.List(Path))
+  if not m.seek(folder, .folders, &to) or not m.seek(folder, .links, &links) { return false }
+  for one in links.used() { m.say_listed("`", one.text, "` leads to another folder, and nothing goes there") }
+  return true
+}
+
+// Puts [folder] and all folders under it behind [folders], each before what lies in it, and their files behind [files]. It
+// goes into no link. Returns `false` once it said which folders it cannot read, with all that it could. A folder in which
+// a path is too long comes behind [deep], and nothing that lies in it behind the others.
+positional fn walk(
+  m: &Shell,
+  folder: [u8],
+  folders: &Lists.List(Path),
+  files: &Lists.List(Path),
+  deep: &Lists.List(Path),
+) -> bool {
+  var next = folders.count
+  var is_whole = true
+  m.room.push(&folders, Path(text = folder))
+  while next < folders.count bound greatest(u32) {
+    let one = folders.used()[next] else { break }
+    next += 1
+    let above = folders.count
+    let before = files.count
+    let has_folders = m.list(one.text, true, &folders)
+    let has_files = m.list(one.text, false, &files)
+    is_whole = is_whole and has_folders and has_files
+    let is_reached = all(for new in (folders.used()[above..] else []) { m.is_in_reach(new.text) })
+        and all(for new in (files.used()[before..] else []) { m.is_in_reach(new.text) })
+    if is_reached { continue }
+    m.room.push(&deep, one)
+    folders.truncate(above)
+    files.truncate(before)
+  }
+  return is_whole and not m.lacks()
+}
+
+/// Puts the paths of all files under [folder] whose names end with [end] behind [to], in the order of their paths. It
+/// goes into no link and says which it met, but [folder] itself can be one. Returns `false` once it said which folders
+/// it cannot read, with the files of the others behind [to].
+export positional fn list_all(m: &Shell, folder: [u8], end: [u8], to: &Lists.List(Path)) -> bool {
+  let from = to.count
+  let files = stack(Lists.List(Path))
+  let deep = stack(Lists.List(Path))
+  var is_whole = m.walk(folder, stack(Lists.List(Path)), &files, &deep)
+  for one in deep.used() { is_whole = m.is_too_deep(one.text) }
+  for one in files.used() { if Texts.ends_with(text = one.text, end = end) { m.room.push(&to, one) } }
+  let found = &to.used()[from..to.count] else { return is_whole }
+  sort_paths(&m, &found)
+  return is_whole
+}
+
+/// Does [list_all] for whoever takes the files away. What lies behind a link belongs to somebody else, so [folder] must
+/// not be one either. Returns `false` once it said why: then nothing may be taken away.
+export positional fn list_to_remove(m: &Shell, folder: [u8], to: &Lists.List(Path)) -> bool {
+  return m.is_own(folder) and m.list_all(folder, "", &to)
+}
+
+/// Takes all files under [folder] away, which the command must be able to hold ([claim]). The folders stay, and so do
+/// the marker and the lock in [folder]. Returns `false` once it said why a file is still there.
+export positional fn clear(m: &Shell, folder: [u8]) -> bool {
+  let files = stack(Lists.List(Path))
+  return m.claim(folder) and m.list_to_remove(folder, &files) and m.remove_files(files.used())
+}
+
+// Whether [folder] is no link, and one where the command may take something away. Else this says why not.
+positional fn is_own(m: &Shell, folder: [u8]) -> bool {
+  if not m.may_remove(folder) { return false }
+  let is_link = Os.is_link(path = ended(folder, stack([u8; 1024]))) else {
+    m.heed()
+    m.say_listed("cannot look at the folder `", folder, m.room.joined(["`: ", m.why()]))
+    return false
+  }
+  if is_link { m.say_listed("`", folder, "` leads to another folder, and nothing is taken away there") }
+  return not is_link
+}
+
+/// Sorts [paths] by their bytes.
+export positional fn sort_paths(m: &Shell, paths: &[Path]) {
+  m.room.sort(items = &paths, less = (a, b) { Views.is_less(a = a.text, b = b.text) })
+}
+
+/// [path] from the root on, without `.` and `..`, with `/` between its parts.
+export positional fn whole(m: &Shell, path: [u8]) -> [u8] {
+  let to: &[u8] = m.room.zeros(((length(m.here) + length(path)) + 2))
+  return Paths.whole(path = path, here = m.here, to = &to) else ""
+}
+
+/// [path] as one opens it from the folder that the command runs in: without that folder if it lies in it.
+export positional fn shown(m: &Shell, path: [u8]) -> [u8] {
+  let all = m.whole(path)
+  if all == m.here { return "." }
+  let n = length(m.here)
+  let is_in = (all[0..n] else "") == m.here and (all[n] else ' ') == '/'
+  if not is_in { return all }
+  return all[n + 1..] else all
+}
+
+/// The path of the program that runs.
+export positional fn own_path(m: &Shell) -> [u8] {
+  let there = Os.own_path(to = stack([u8; 1024])) else { return "" }
+  return m.whole(there)
+}
+
+cell turned
+
+/// Has [say] write to where the command says what went wrong from now on, since something else has standard output.
+export fn turn_aside() { atomic_exchange(u32, address(turned), 1) }
+
+/// Writes [text] to where the command says things.
+export positional fn say(text: [u8]) {
+  let _ = if atomic_add(u32, address(turned), 0) != 0 then Os.warn(text = text) else Os.out(text = text)
+}
+
+/// Says [number] in digits.
+export positional fn say_number(number: u64) { say(Texts.decimal(number, stack([u8; Texts.longest_number]))) }
+
+/// Writes [text] to where the command says what went wrong.
+export positional fn warn(text: [u8]) { let _ = Os.warn(text = text) }
+
+/// Says to where the command says what went wrong how much the arenas have committed for each purpose ([Purposes]) and
+/// the most that each had, if `--memory` asks for that. [of] says whose memory it is. The highest values of the
+/// purposes need not be of the same moment, so what stands for all together is the most that there was at one.
+export positional fn tell_memory(m: &Shell, of: [u8]) {
+  if not m.tells_memory { return }
+  let _ = m.note_highest(m.phases.name)
+  warn(m.room.joined(["memory of ", of, ", committed now and at most, each purpose at a moment of its own:\n"]))
+  for k in 0..Purposes.numbers {
+    let purpose = Purposes.Purpose(k) else { continue }
+    let most = m.system.committed.highest[k]
+    if most != 0 { m.say_held(Purposes.title(purpose), m.system.committed.now[k], most) }
+  }
+  m.say_held("all together, at most at one moment", m.system.committed.all, m.most_held)
+  warn(m.room.joined(if m.most_in == "" then ["  that was in no phase\n"]
+      else ["  that was in the phase `", m.most_in, "`\n"]))
+}
+
+// Returns the most that all purposes had at one moment since the last call, which was in the phase [name], and keeps
+// it if there was never more.
+positional fn note_highest(m: &Shell, name: [u8]) -> u64 {
+  let highest = Pages.take_highest(by = &m.system)
+  if highest > m.most_held {
+    m.most_held = highest
+    m.most_in = name
+  }
+  return highest
+}
+
+// The phase of the peak is neither the last one nor the one at whose end the most is left.
+example {
+  let m = stack(Shell)
+  m.system.counts = true
+  Pages.count_committed(by = &m.system, kind = 1, bytes = 65536)
+  m.note_highest("read") == 65536
+  Pages.count_committed(by = &m.system, kind = 2, bytes = 196608)
+  Pages.count_given_back(by = &m.system, kind = 2, bytes = 196608)
+  m.note_highest("check") == 262144
+  Pages.count_committed(by = &m.system, kind = 3, bytes = 131072)
+  m.note_highest("link") == 196608
+  m.most_held == 262144 and m.most_in == "check"
+}
+
+// What [Traces.Phases] calls: [given] is the [Shell].
+fn phase_closed(given: ptr, name: ptr, count: u64) {
+  tell_phase(&view_from_pointer(&[Shell], given, 1)[0], view_from_pointer([u8], name, min(count, greatest(u32))))
+}
+
+// Says who holds memory where the phase [name] ends, and the most that all had at one moment of it. What was committed
+// in no phase gets no line, but counts for [tell_memory]. The text takes nothing of [Shell.room], from which the
+// command may be taking something here.
+positional fn tell_phase(m: &Shell, name: [u8]) {
+  let highest = m.note_highest(name)
+  if name == "" { return }
+  let w = stack(Texts.Writer(to = stack([u8; 2048])))
+  w.write("memory after ")
+  w.write(name)
+  w.write(": ")
+  write_mib(&w, m.system.committed.all)
+  w.write(", at most ")
+  write_mib(&w, highest)
+  for k in 0..Purposes.numbers {
+    let purpose = Purposes.Purpose(k) else { continue }
+    let held = m.system.committed.now[k]
+    // Less than what shows as 0.1 MiB.
+    if held < (1 << 20) / 10 { continue }
+    w.write("; ")
+    w.write(Purposes.title(purpose))
+    w.write(" ")
+    write_mib(&w, held)
+  }
+  w.write("\n")
+  warn(w.shortened())
+  if m.phases.stayed != 0 {
+    w.clear()
+    write_stays(&w, &m.phases)
+    warn(w.shortened())
+    m.phases.stayed = 0
+  }
+}
+
+// Says how many modules kept the memory that they were read in ([Traces.stays]), and names the first of them.
+positional fn write_stays(w: &Texts.Writer, p: &Traces.Phases) {
+  w.write("memory that stays since something may still lead into it: readings: ")
+  w.write_number(p.stayed)
+  for k in 0..min(p.stayed, Traces.most_stays) {
+    w.write(if k == 0 then ", of " else ", ")
+    w.write(p.stays[k].module)
+    w.write(" by word ")
+    w.write_number(p.stays[k].word)
+  }
+  if p.stayed > Traces.most_stays { w.write(", and more") }
+  w.write("\n")
+}
+
+example {
+  let p = stack(Traces.Phases)
+  Traces.notes_stay(&p, Traces.Stay(module = "Tides", word = 261))
+  Traces.notes_stay(&p, Traces.Stay(module = "Boats", word = 7))
+  let w = stack(Texts.Writer(to = stack([u8; 512])))
+  write_stays(&w, &p)
+  w.written() == "memory that stays since something may still lead into it: readings: 2, of Tides by word 261, Boats by word 7\n"
+  for _ in 0..Traces.most_stays { Traces.notes_stay(&p, Traces.Stay(module = "Tides", word = 1)) }
+  w.clear()
+  write_stays(&w, &p)
+  Texts.ends_with(text = w.written() else "", end = "Tides by word 1, and more\n")
+}
+
+// Writes [bytes] in MiB with one place behind the point.
+positional fn write_mib(w: &Texts.Writer, bytes: u64) {
+  w.write(Texts.decimal_steps(sat(bytes * 10) / (1 << 20), 1, stack([u8; Texts.longest_number])))
+  w.write(" MiB")
+}
+
+// One line of [tell_memory], in MiB with one place behind the point.
+positional fn say_held(m: &Shell, title: [u8], now: u64, most: u64) {
+  let first = Texts.decimal_steps(sat(now * 10) / (1 << 20), 1, stack([u8; Texts.longest_number]))
+  let last = Texts.decimal_steps(sat(most * 10) / (1 << 20), 1, stack([u8; Texts.longest_number]))
+  warn(m.room.joined(["  ", title, ": ", first, " MiB, ", last, " MiB\n"]))
+}
+
+/// Tells that the phase [name] ends now, if `--trace` or `--memory` asks for that. Nothing else says how long a phase
+/// took or what held memory behind it.
+export positional fn lap(m: &Shell, name: [u8]) {
+  if m.trace.book == 0 and m.trace.phases == 0 { return }
+  let time = Os.timer()
+  // A trace counts in bare nanoseconds.
+  Traces.ended(m.trace, m.last.nanoseconds, name)
+  m.last = time
+}
+
+/// The name of this system: `win` or `linux`.
+export const system = Os.system
+
+/// What the names of programs end in here.
+export const suffix = Os.suffix
+
+// ---- The thread
+
+foreign puck { fn work(start: ptr) -> u32 }
+
+struct Task { work: ptr start: ptr code: u32 done: u32 }
+
+fn run_task(given: ptr) -> u32 {
+  let t = &view_from_pointer(&[Task], given, 1)[0]
+  t.code = work(at = t.work, start = t.start)
+  atomic_exchange(u32, address(t.done), 1)
+  Os.wake(at = address(t.done), count = 1)
+  return 0
+}
+
+/// Runs the function at [work], which takes [start] and gives an exit code, on a thread with a deep stack, and waits
+/// for it.
+export fn run(work: ptr, start: ptr) -> u32 {
+  let t = stack(Task)
+  t.work = work
+  t.start = start
+  if not Os.thread(start = address(run_task), given = address(t), stack = stack_bytes) { return 1 }
+  while atomic_add(u32, address(t.done), 0) == 0 unbounded {
+    let _ = Os.wait_u32(at = address(t.done), expected = 0, timeout = greatest(u64))
+  }
+  return t.code
+}

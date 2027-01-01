@@ -1,0 +1,2 @@
+raw module Wrong
+entry(start: ptr) -> u32 { return if start == null then 1 else 0 }

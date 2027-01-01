@@ -1,0 +1,7 @@
+module Doors
+script knock(at: u32 in 0..4) {
+}
+tick {
+  // says N011
+  knock.due = 3
+}

@@ -1,0 +1,335 @@
+/// Bit masks and bit permutations for Morton keys, prefix spans, and unsigned integers. Bit 0 is the least significant
+/// bit.
+module Bits
+
+const word: u32 = bits(u64)
+const ones: u64 = greatest(u64)
+
+/// Number of fractional bits in `fixed64` (16), so one raw step is 2^-16.
+export const fixed64_fraction = tzcnt(u64(raw(fixed64(1))))
+/// Number of fractional bits in `unit64` (62), so one raw step is 2^-62.
+export const unit64_fraction = tzcnt(u64(raw(unit64(1))))
+
+const levels: u32 = tzcnt(word)  // Blocks of 2^0 to 2^5 bits are shorter than a word.
+
+// For a block of b = 2^k bits, adding the mask to itself shifted left by b fills every bit.
+// Thus mask × (2^b + 1) = 2^64 − 1, which gives the mask by division.
+const halves: [u64; levels] = [for k in 0..levels { ones / ((1 << (1 << k)) | 1) }]
+
+/// Returns a mask selecting every other block of `2^block_log2` bits, starting at bit 0. The blocks have 1 to 32 bits.
+export fn alternating_mask(block_log2: u32 in 0..levels) -> u64 { return halves[block_log2] }
+
+property(block_log2: u32 in 0..levels, i: u32 in 0..word) {
+  ((alternating_mask(block_log2 = block_log2) >> i) & 1 == 1) == ((i >> block_log2) % 2 == 0)
+}
+
+const thirds: [u64; levels] = [for k in 0..levels {
+    var mask: u64 = 0
+    for i in 0..word { if (i >> k) % 3 == 0 { mask = mask | (1 << i) } }
+    mask
+  }]
+
+/// Returns a mask selecting every third block of `2^block_log2` bits, starting at bit 0. The blocks have 1 to 32 bits,
+/// and the last group is incomplete because 64 is not divisible by 3.
+export fn every_third_mask(block_log2: u32 in 0..levels) -> u64 { return thirds[block_log2] }
+
+property(block_log2: u32 in 0..levels, i: u32 in 0..word) {
+  ((every_third_mask(block_log2 = block_log2) >> i) & 1 == 1) == ((i >> block_log2) % 3 == 0)
+}
+
+const evens: u64 = alternating_mask(block_log2 = 0)  // Bits 0, 2, 4, ..., 62
+const triples: u32 = word / 3                        // Whole groups of three bits in a word.
+// Bits 0, 3, 6, ..., 60. Shifting right by one group drops the incomplete group that begins at bit 63.
+const each_third: u64 = every_third_mask(block_log2 = 0) >> 3
+
+// Puts bit i of [x] at bit `i * step`, one at a time and without the masks. Bit 63 stays clear.
+positional fn spaced(x: u32, step: u32 in 2..=3) -> u64 {
+  var key: u64 = 0
+  for i in 0..bits(u32) {
+    let at = i * step
+    if at < word - 1 { key = key | (((u64(x) >> i) & 1) << at) }
+  }
+  return key
+}
+
+/// Spreads the 32 bits of [x] into the even bits of a `u64`.
+export fn spread2(x: u32) -> u64 { return deposit(u64(x), evens) }
+
+/// Packs the even bits of [x] into a `u32`, reversing [spread2].
+export fn gather2(x: u64) -> u32 { return u32(extract(x, evens)) }
+
+identity(x: u32) { gather2(x = spread2(x = x)) => x via spaced(x, 2) }
+identity(x: u64) { spread2(x = gather2(x = x)) => x & evens }
+
+// For a set bit at position i in the mask, let n be the number of set bits below i. Then `deposit` moves
+// bit n to position i, and `extract` moves bit i to position n.
+property(x: u64, mask: u64) {
+  let spread = deposit(x, mask)
+  let packed = extract(x, mask)
+  for i in 0..word {
+    let n = popcount(mask & ((1u64 << i) - 1))
+    (spread >> i) & 1 == (mask >> i) & (x >> n) & 1
+    (mask >> i) & 1 == 0 or (packed >> n) & 1 == (x >> i) & 1
+  }
+  packed <= low_mask(count = u32(popcount(mask)))
+}
+
+/// Spreads the low 21 bits of [x] into bits 0, 3, ..., 60 of a `u64`, discarding upper bits.
+export fn spread3(x: u32) -> u64 in 0..=each_third { return deposit(u64(x), each_third) }
+
+identity(x: u32) { spread3(x = x) == spaced(x, 3) }
+
+/// Packs bits 0, 3, ..., 60 of [x] into the low 21 bits of a `u32`, reversing [spread3].
+export fn gather3(x: u64) -> u32 in 0..1 << triples { return u32(extract(x, each_third)) }
+
+identity(x: u32 in 0..1 << triples) { gather3(x = spread3(x = x)) => x via spaced(x, 3) }
+identity(x: u64) { spread3(x = gather3(x = x)) => x & each_third }
+
+/// Tests whether [b]'s highest set bit is above [a]'s (`lzcnt(b) < lzcnt(a)`). Zero ranks below every nonzero value.
+export fn has_lower_top_bit(a: u64, b: u64) -> bool {
+  // The bits that only [b] has are greater than [a] only if one of them lies above the top bit of [a].
+  return (b & ~a) > a
+}
+
+identity(a: u64, b: u64) { has_lower_top_bit(a = a, b = b) == (lzcnt(b) < lzcnt(a)) }
+
+/// Returns a mask that switches on at the first set bit of [marks], off at the second, and so on from bit 0 up. Each
+/// span includes its lower bit and excludes its upper bit. An unpaired bit fills through bit 63. For example, `0x12`
+/// marks bits 1 and 4, so the result is `0x0E` (bits 1 through 3).
+export fn prefix_xor(marks: u64) -> u64 { return wrap(clmul(marks, ones)) }
+
+// Multiplication without carries by an all-ones word XORs all left shifts of the marks. Each mark toggles
+// every output bit at or above its position, so adjacent bits differ at the marks.
+property(marks: u64) {
+  let spans = prefix_xor(marks = marks)
+  spans ^ (spans << 1) == marks
+}
+
+// Gallery model, not recorded: a game search follows lines over a grid of 64 cells, for checkers with six candidates
+// per tick.
+workload grid(marks: u64) { prefix_xor(marks = marks) }
+
+/// Returns a mask with the lowest [count] bits set (`0` when [count] is `0`; all bits set at `bits(T)`). A signed type
+/// holds no mask with its sign bit set: there [count] is less than `bits(T)`, and the mask is not below zero.
+export fn low_mask(count: u32 in 0..=bits(T)) -> T in 0.. where T in integer where count <= popcount(greatest(T)) {
+  return if count == 0 then 0 else greatest(T) >> T(popcount(greatest(T)) - count)
+}
+
+property(count: u32 in 0..=bits(T)) {
+  if count > popcount(greatest(T)) { return true }
+  let mask: T = low_mask(count = count)
+  popcount(mask) == count and mask & wrap(mask + 1) == 0
+}
+
+// Check the empty and full masks.
+identity() {
+  low_mask(count = 0) => 0
+  low_mask(count = popcount(greatest(T))) => greatest(T)
+}
+
+// The masks of a signed type, whose longest has every bit but that of the sign.
+example { low_mask(count = 127) == greatest(i128) and low_mask(count = 7) == greatest(i8) }
+
+// Gallery model, not recorded: a game search masks the first [count] of the 64 cells of a grid.
+workload grid(count: u32 in 0..=word) {
+  let mask: u64 = low_mask(count = count)
+}
+
+/// Interprets the low [count] bits of [x] as a two's complement integer and sign-extends it to the signed type of the
+/// same width as [x]. Higher bits are ignored. For example, `0xFF` represents −1 in eight bits and 255 in nine. A bare
+/// number needs its type, as in `signed(x = 0xFFu32, count = 8)`.
+export positional fn signed(x: T, count: u32 in 1..=bits(T)) -> signed(T) where T in unsigned {
+  let by = bits(T) - count
+  let high: signed(T) = wrap(x << by)
+  return high >> by
+}
+example { signed(0x1FFu64, 9) == -1 }
+example { signed(0xFFu64, 9) == 255 }
+example { signed(1u64 << 63, 64) == least(i64) }
+example { signed(0xFFFFFFFFFFFFFF00u64, 8) == 0 }
+// One bit is 0 or −1.
+example { signed(1u8, 1) == -1 and signed(2u8, 1) == 0 and signed(0x80u8, 8) == -128 }
+example { signed(1u128 << 64, 128) == 1i128 << 64 and signed(1u128 << 127, 128) == least(i128) }
+example { signed(1u256 << 255, 256) == least(i256) and signed(greatest(u256), 1) == -1 }
+property(x: T, count: u32 in 1..=bits(T)) {
+  let back = signed(x, count)
+  let again: T = wrap(back)
+  // The low [count] bits stay, what is above them repeats the highest of these, and a second time changes nothing.
+  (again & low_mask(count = count)) == (x & low_mask(count = count))
+  let above: T = ~low_mask(count = count)
+  (again & above) == (if (x >> (count - 1)) & 1 == 1 then above else 0)
+  signed(again, count) == back
+}
+
+/// Returns a mask with bits [from] inclusive to [end] exclusive set, or zero if `end <= from`.
+export positional fn mask_between(from: u32 in 0..=64, end: u32 in 0..=64) -> u64 {
+  return low_mask(count = end) & ~low_mask(count = from)
+}
+example { mask_between(0, 64) == greatest(u64) }
+example { mask_between(4, 8) == 0xF0 }
+example { mask_between(8, 4) == 0 }
+property(from: u32 in 0..=64, end: u32 in 0..=64, nth: u32 in 0..64) {
+  ((mask_between(from, end) >> nth) & 1 != 0) == (nth >= from and nth < end)
+}
+
+/// Returns the minimum number of bits needed to represent [x] (`0` for `0`; `4` for `8..=15`). A signed [x] is not
+/// below zero, and then needs fewer than all the bits of its type.
+export fn bit_length(x: T in 0..) -> u32 in 0..=bits(T) where T in integer where result <= popcount(greatest(T)) {
+  return bits(T) - lzcnt(x)
+}
+
+property(x: T in 0..) {
+  let n = bit_length(x = x)
+  x <= low_mask(count = n)
+  n == 0 or x > low_mask(count = n - 1)
+}
+
+// Zero needs no bits. A low mask needs exactly as many bits as it sets.
+identity() { bit_length(x = T(0)) => 0 }
+
+property(count: u32 in 0..=bits(T)) {
+  if count > popcount(greatest(T)) { return true }
+  let mask: T = low_mask(count = count)
+  bit_length(x = mask) == count
+}
+
+example { bit_length(x = greatest(i128)) == 127 and bit_length(x = greatest(u128)) == 128 }
+
+/// Isolates the lowest set bit of [x], or returns `0` if [x] is `0`.
+export fn lowest_bit(x: T) -> T in 0..=x where T in unsigned { return x & wrap(0 - x) }
+
+property(x: T) {
+  let bit = lowest_bit(x = x)
+  if x == 0 then bit == 0 else popcount(bit) == 1 and x & bit == bit and x & wrap(bit - 1) == 0
+}
+
+identity(x: T) { lowest_bit(x = lowest_bit(x = x)) => lowest_bit(x = x) }
+
+// Zero and powers of two are unchanged by [lowest_bit].
+identity(x: T) { lowest_bit(x = x) => x when x & wrap(x - 1) == 0 }
+
+/// Tests whether [x] is a positive power of two, including 1.
+export fn is_power_of_two(x: T) -> bool where T in integer {
+  // Sign extension to 64 bits gives a negative value at least two set bits, except for the minimum `i64`.
+  if bits(T) <= word and (least(T) == 0 or bits(T) < word) { return popcount(u64(wrap(u64(x)))) == 1 }
+  // Subtracting one flips bits through the lowest set bit. Their mask exceeds `x - 1` only if no higher bit
+  // was set. For zero, both sides are all ones.
+  if least(T) == 0 { return x ^ wrap(x - 1) > wrap(x - 1) }
+  return x > 0 and x & (x - 1) == 0
+}
+
+// Compare the single-bit tests across widths and signedness.
+property(x: u64, wide: u256, signed: i64, few: i16) {
+  is_power_of_two(x = x) == (x != 0 and x & wrap(x - 1) == 0)
+  is_power_of_two(x = few) == (few > 0 and few & (few - 1) == 0)
+  is_power_of_two(x = signed) == (signed > 0 and popcount(u64(wrap(u64(signed)))) == 1)
+  is_power_of_two(x = wide) == (wide != 0 and lzcnt(wide) + tzcnt(wide) + 1 == bits(u256))
+}
+
+example {
+  is_power_of_two(x = 1u32) and is_power_of_two(x = 1u256 << 255) and is_power_of_two(x = 64i256)
+  not is_power_of_two(x = 0u8) and not is_power_of_two(x = 6u64)
+  not is_power_of_two(x = i64(least(i64))) and not is_power_of_two(x = -4i256)
+}
+
+/// Returns the smallest power of two >= [x], or `0` if [x] is `0` or the result overflows `T`.
+export fn ceil_power_of_two(x: T) -> T where T in unsigned {
+  // The answer is 2^n, where n is the bit length of x - 1. It reaches `bits(T)` in two cases only: [x] is 0 and x - 1
+  // wraps, or 2^n overflows `T`.
+  let n = bit_length(x = wrap(x - 1))
+  return if n < bits(T) then T(1) << n else 0
+}
+
+property(x: T) {
+  let p = ceil_power_of_two(x = x)
+  (p == 0) == (x == 0 or x > T(1) << T(bits(T) - 1))
+  p == 0 or (popcount(p) == 1 and p >= x and p / 2 < x)
+}
+
+// Zero and powers of two are fixed points, so rounding up twice gives the same result.
+identity(x: T) {
+  ceil_power_of_two(x = x) => x when x & wrap(x - 1) == 0
+  ceil_power_of_two(x = ceil_power_of_two(x = x)) => ceil_power_of_two(x = x)
+  is_power_of_two(x = ceil_power_of_two(x = x)) == (ceil_power_of_two(x = x) != 0)
+}
+
+// Bit-by-bit reference for [reverse].
+positional fn backwards(x: u64) -> u64 {
+  var all: u64 = 0
+  for i in 0..word { all = (all << 1) | ((x >> i) & 1) }
+  return all
+}
+
+/// Reverses the 64 bits of [x], swapping bit 0 with bit 63.
+export fn reverse(x: u64) -> u64 {
+  // Swapping adjacent blocks of 1, 2 and 4 bits reverses each byte, and `bswap` then reverses the order of the bytes.
+  var v = x
+  for i in 0..tzcnt(bits(u8)) {
+    let m = alternating_mask(block_log2 = i)
+    let n = 1 << i
+    v = ((v & m) << n) | ((v >> n) & m)
+  }
+  return bswap(v)
+}
+
+identity(x: u64) { reverse(x = reverse(x = x)) => x via backwards(x) }
+
+/// Transposes the square of 64 by 64 bits whose rows are the words of [of], in place: bit `k` of word `i` changes
+/// places with bit `i` of word `k`, both counted from bit 0. So 64 numbers become 64 words with one bit of each, the
+/// lowest bits in word 0, and a second call brings the numbers back. The time is the same for every content, and no
+/// memory is taken.
+export positional fn transpose(of: &[u64; 64]) {
+  // Swap the two quarters off the diagonal of the whole square, then of each of its four quarters, down to single bits
+  // (Warren, Hacker's Delight, 7-3).
+  for stage in 0..levels {
+    let block_log2 = levels - 1 - stage
+    let far = 1u32 << block_log2
+    let mask = alternating_mask(block_log2 = block_log2)
+    // The 32 rows whose number has the bit `far` clear, each with the row that has it set.
+    for k in 0..32u32 {
+      let one = (((k & ~(far - 1)) << 1) & 63) | (k & (far - 1))
+      let other = one | far
+      let x = of[one]
+      let y = of[other] else { continue }
+      let moves = ((x >> far) ^ y) & mask
+      of[one] = x ^ (moves << far)
+      of[other] = y ^ moves else { continue }
+    }
+  }
+}
+
+// One bit goes to its mirror place, at the corners and off them, and the diagonal stays.
+example {
+  let square = stack([u64; 64])
+  square[0] = 1 << 63
+  square[5] = (1 << 5) | (1 << 9)
+  transpose(&square)
+  square[63] == 1 and square[0] == 0 and square[5] == 1 << 5 and square[9] == 1 << 5
+  count(for row in square where row != 0) == 3
+  // Two bits that are each other's mirror stay.
+  for i in 0..64u32 { square[i] = 0 }
+  square[59] = 1 << 4
+  square[4] = 1 << 59
+  square[63] = 1
+  square[0] = 1 << 63
+  transpose(&square)
+  square[59] == 1 << 4 and square[4] == 1 << 59 and square[63] == 1 and square[0] == 1 << 63
+}
+
+// Bit by bit is the plain form, and twice is nothing.
+property(rows: [u64; 64]) {
+  let square = stack([u64; 64])
+  square = rows
+  transpose(&square)
+  for i in 0..64u32 {
+    for k in 0..64u32 { (square[i] >> k) & 1 == (rows[k] >> i) & 1 }
+  }
+  transpose(&square)
+  square == rows
+}
+
+workload(seed: u64) {
+  let square = stack([u64; 64])
+  for i in 0..64u64 { square[i] = wrap(seed * (2 * i + 1)) }
+  transpose(&square)
+}

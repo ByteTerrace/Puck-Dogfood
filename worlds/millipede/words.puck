@@ -1,0 +1,14 @@
+/// The few words that stand below the picture until somebody knows them.
+module Words
+
+export const hint_letters: u32 = 32
+export const hint_count: u32 = 6
+/// What can be done now, by [Millipede.Hint].
+export const hints: [[u8; hint_letters]; hint_count] = [
+  "                                ",
+  "          WASD  drive           ",
+  " SPACE / A  strum, follow lights",
+  "   Q / X  let the last car go   ",
+  "   S  back up: the tune turns   ",
+  "   E / Y  look from elsewhere   ",
+]

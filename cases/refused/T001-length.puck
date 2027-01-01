@@ -1,0 +1,4 @@
+raw module Main
+cell word
+// says N008 suggestion "`word` names a cell"
+fn f() -> u64 { return length(word) }

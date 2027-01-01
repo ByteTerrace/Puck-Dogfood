@@ -1,0 +1,11 @@
+raw module Peek
+export fn one() -> u32 { return 1 }
+module Tank
+import Peek
+state { level: u32 = 0 }
+tick { level = Peek.one() }
+world Bay {
+  rate 60
+  Tank()  // says W013
+  budget { cpu 32 KiB, gpu 1 MiB }
+}

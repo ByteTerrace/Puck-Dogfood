@@ -1,0 +1,311 @@
+/// `puckc page`: writes a page that has the compiler, the host and the worlds of the checkout in it, and gives it to a
+/// browser of this machine ([PageServing]). `spec/web.md` says what lies in the files.
+raw module WebPages
+import Arenas
+import CommandLine
+import CommandLines
+import Checkouts
+import Lists
+import Os
+import PageServing
+import Paths
+import Performing
+import Purposes
+import Seeding
+import Shell
+import Standing
+import Stores
+import Supplies
+import Texts
+import Workspace
+
+const first_world: [u8] = "pinball"
+const own_files: [[u8]] = [
+  "/panel/index.html",
+  "/panel/panel.css",
+  "/panel/panel.js",
+  "/interface.js",
+  "/page.js",
+  "/system.js",
+  "/card.js",
+]
+// The program of what stands around the world, and the interface that it shows.
+const panel_files: [[u8]] = ["/panel/panel_live.puck", "/panel/panel_steps.puck", "/panel/panel.puck"]
+// What a host needs of a store to begin: the objects, which of them the release is, what leads from a plan to its code
+// table, and the file that brings edits.
+// The rest is of the machine that made it.
+const of_store: [[u8]] = ["/objects/", "/install-a", "/install-b", "/edit", "/data", "/code/", "/rules/"]
+
+/// Does the command with these arguments and returns its exit code.
+export positional fn page(m: &Shell.Shell, typed: &CommandLines.Parsed) -> u32 {
+  let home = Checkouts.home(&m)
+  if home == "" {
+    return Checkouts.refuse(first = "page needs the checkout, whose sources the page has", second = "", third = "")
+  }
+  var out = m.room.joined([home, "/out/page"])
+  if let folder = CommandLines.value(&typed, CommandLine.opt_out) { out = m.whole(folder) }
+  let is_existing = CommandLines.given(&typed, CommandLine.opt_serve_existing)
+  let makes = not is_existing
+  let serves = is_existing
+      or CommandLines.given(&typed, CommandLine.opt_serve)
+      or CommandLines.given(&typed, CommandLine.opt_port)
+  let datagrams = CommandLines.given(&typed, CommandLine.opt_network)
+  let port = CommandLines.number(&typed, CommandLine.opt_port) else 0
+  let more = stack(Lists.List(Shell.Path))
+  for k in 0..typed.operands {
+    let word = CommandLines.operand(&typed, k) else ""
+    let folder = m.whole(word)
+    if not Shell.is_folder(folder) {
+      return Checkouts.refuse(first = "there is no folder `", second = word, third = "`")
+    }
+    m.room.push(&more, Shell.Path(text = folder))
+  }
+  if makes {
+    // A compiler in a page finds `tree-of` only where its own page was made with the sources. What it builds then has them
+    // too, without the word that asked for them.
+    let carries = CommandLines.given(&typed, CommandLine.opt_compiler_sources)
+        or (Os.system == "web" and Shell.is_file("/web/tree-of"))
+    let code = make(&m, home, out, more.used(), carries)
+    if code != 0 { return code }
+  }
+  return if serves
+      then PageServing.serve(&m, out, u32(clamp(port, CommandLine.opt_port.low, CommandLine.opt_port.high)), datagrams)
+      else 0
+}
+
+// Makes the page in [out]. The folders of worlds [more] count as if they were beside the others. The page has `tree`, the
+// sources of the compiler, only if it [carries] them.
+positional fn make(m: &Shell.Shell, home: [u8], out: [u8], more: [Shell.Path], carries: bool) -> u32 {
+  let work = m.room.joined([out, "/work"])
+  let program = Seeding.program(&m, home, .web)
+  if program == "" or not put(&m, m.room.joined([out, "/puckc.wasm"]), program) { return 1 }
+  let s = stack(Standing.Store)
+  Standing.open(&m, work, &s)
+  let host = Performing.host(&m, &s, home, .web, .web)
+  if host == "" or not put(&m, m.room.joined([out, "/host.wasm"]), host) { return 1 }
+  for name in own_files {
+    let from = m.room.joined([home, "/src/host/web", name])
+    let text = m.read(from) else { return Checkouts.cannot(&m, "read", from) }
+    if not put(&m, m.room.joined([out, "/", Paths.name_of(name)]), text) { return 1 }
+  }
+  let of_panel = stack(Lists.List(Shell.Path))
+  for name in panel_files { m.room.push(&of_panel, Shell.Path(text = m.room.joined([home, "/src/host/web", name]))) }
+  let panel = Seeding.linked(&m, of_panel.used(), .web, &m.room)
+  if panel == "" or not put(&m, m.room.joined([out, "/panel.wasm"]), panel) { return 1 }
+  // The worlds are apart, as the page shows them before anybody needs the rest.
+  let worlds = stack(Lists.List(u8))
+  if not add_worlds(&m, m.room.joined([home, "/worlds"]), "/worlds", &worlds) { return 1 }
+  for folder in more {
+    if not add_worlds(&m, folder.text, m.room.joined(["/worlds/", Paths.name_of(folder.text)]), &worlds) { return 1 }
+  }
+  if not put(&m, m.room.joined([out, "/worlds"]), worlds.used()) { return 1 }
+  // The sources for an author: those that a compiler builds with, what `explain` and `check` read, and the node, which
+  // no page makes itself.
+  let all = stack(Lists.List(u8))
+  let library = stack(Lists.List(Shell.Path))
+  if not Checkouts.list_library(&m, home, &library) { return 1 }
+  if not add_sources(&m, library.used(), home, "", &all) { return 1 }
+  if not add_folder(&m, m.room.joined([home, "/explain"]), "/explain", "", &all) { return 1 }
+  let objects = m.room.joined([work, "/node"])
+  Shell.make_folders(m.room.joined([objects, "/"]))
+  if not m.clear(objects) { return 1 }
+  let p = stack(Stores.Play)
+  p.root = work
+  p.objects = objects
+  let plan = Performing.node(&m, &s, home, false, .web, &p)
+  if plan == "" { return 1 }
+  add(&m.room, &all, m.room.joined([Performing.shipped, "/node"]), m.room.hex(plan))
+  let table = m.read(m.room.joined([work, "/code/web/", m.room.hex(plan)])) else ""
+  add(&m.room, &all, m.room.joined([Performing.shipped, "/code"]), table)
+  let made = stack(Lists.List(Shell.Path))
+  if not m.list(objects, false, &made) { return 1 }
+  for one in made.used() {
+    let text = m.read(one.text) else { return Checkouts.cannot(&m, "read", one.text) }
+    add(&m.room, &all, m.room.joined([Performing.shipped, "/objects/", Paths.name_of(one.text)]), text)
+  }
+  if not put(&m, m.room.joined([out, "/sources"]), all.used()) { return 1 }
+  let digest = m.room.hex(Standing.digest(&m, m.room.joined([program, host, worlds.used(), all.used()])))
+  if not put(&m, m.room.joined([out, "/version"]), digest) { return 1 }
+  if carries {
+    if not rest_of_tree(&m, home, out, digest) { return 1 }
+  } else {
+    // One that an earlier build left here would be served with this page.
+    let left = m.room.joined([out, "/tree"])
+    Shell.remove(left)
+    if Shell.is_file(left) { return Checkouts.cannot(&m, "remove", left) }
+  }
+  return plays(&m, home, out, work, more)
+}
+
+// Writes `tree`: what a compiler in the page needs beside `sources` and `worlds` to make this page's `puckc.wasm` and
+// `panel.wasm` itself. A page fetches it for the command `page` alone. The compiler's files
+// are those that [Seeding.files] finds, as for every program it makes of itself: a list of its own here would drift.
+// Their texts lie in memory of their own, which goes again before the worlds are made, for a compiler in a page has 4 GiB
+// and building itself takes nearly all. `/web/tree-of` has the `version` of the page, by which `page.js` refuses another.
+positional fn rest_of_tree(m: &Shell.Shell, home: [u8], out: [u8], version: [u8]) -> bool {
+  let texts = stack(Arenas.Arena)
+  if not texts.open(by = &m.system, first = 1 << 24) {
+    let _ = Checkouts.refuse(first = "out of memory", second = "", third = "")
+    return false
+  }
+  texts.count_as(u32(Purposes.Purpose.command))
+  let lasting = stack(Supplies.Supply)
+  lasting = m.room
+  m.room.open(&texts.source)
+  let is_put = put_tree(&m, home, out, version)
+  m.room = lasting
+  texts.close()
+  return is_put
+}
+
+positional fn put_tree(m: &Shell.Shell, home: [u8], out: [u8], version: [u8]) -> bool {
+  let files = stack(Lists.List(Shell.Path))
+  if not Seeding.files(&m, home, .web, &files) { return false }
+  for name in own_files { m.room.push(&files, Shell.Path(text = m.room.joined([home, "/src/host/web", name]))) }
+  for name in panel_files { m.room.push(&files, Shell.Path(text = m.room.joined([home, "/src/host/web", name]))) }
+  // The same bytes on every system: each path as one spelling of it, in one order, once. A name is what stands behind
+  // the checkout, which in a page is the root of all files.
+  let all_of = m.whole(home)
+  let root = if all_of == "/" then "" else all_of
+  let whole = stack(Lists.List(Shell.Path))
+  for one in files.used() { m.room.push(&whole, Shell.Path(text = m.whole(one.text))) }
+  m.sort_paths(&whole.used())
+  let once = stack(Lists.List(Shell.Path))
+  for one in whole.used() {
+    if once.count == 0 or (once.get(once.count - 1) else Shell.Path()).text != one.text { m.room.push(&once, one) }
+  }
+  let all = stack(Lists.List(u8))
+  add(&m.room, &all, "/web/tree-of", version)
+  return add_sources(&m, once.used(), root, "", &all) and put(&m, m.room.joined([out, "/tree"]), all.used())
+}
+
+// Writes for each folder of worlds a store that a host plays as it is, and the file `plays`, which has a line for each:
+// the name of the folder, that of its store, and those of its worlds, by which a link asks for it.
+positional fn plays(m: &Shell.Shell, home: [u8], out: [u8], work: [u8], more: [Shell.Path]) -> u32 {
+  let folders = stack(Lists.List(Shell.Path))
+  if not m.list(m.room.joined([home, "/worlds"]), true, &folders) { return 1 }
+  for folder in more { m.room.push(&folders, folder) }
+  m.sort_paths(&folders.used())
+  // A store keeps what it had before, which no player needs.
+  if not m.clear(m.room.joined([work, "/run"])) { return 1 }
+  let plays = stack(Lists.List(u8))
+  // The page begins with the one that stands first.
+  let first = m.room.joined([home, "/worlds/", first_world])
+  if let k = first_position(for it in folders.used() where it.text == first) {
+    let _ = folders.remove(k)
+    let _ = folders.insert(index = 0, item = Shell.Path(text = first))
+  }
+  // The names of the folders and of the worlds of the page so far: one of each stands for one store.
+  let folder_names = stack(Lists.List(Shell.Path))
+  let world_names = stack(Lists.List(Shell.Path))
+  for one in folders.used() {
+    let folder_name = Paths.name_of(one.text)
+    if any(for it in folder_names.used() { it.text == folder_name }) {
+      return Checkouts.refuse(first = "two folders of worlds are called `", second = folder_name, third = "`")
+    }
+    m.room.push(&folder_names, Shell.Path(text = folder_name))
+    let root = Performing.prepare(&m, one.text, work, .web) else { return 1 }
+    let own = stack(Lists.List(Shell.Path))
+    if not m.list_all(root, "", &own) { return 1 }
+    let bundle = stack(Lists.List(u8))
+    let folder = m.room.joined(["/out/run/", Paths.name_of(root)])
+    for file in own.used() {
+      let rest = file.text[length(root)..] else ""
+      if not any(for name in of_store { Texts.starts_with(text = rest, front = name) }) { continue }
+      let text = m.read(file.text) else { return Checkouts.cannot(&m, "read", file.text) }
+      add(&m.room, &bundle, m.room.joined([folder, rest]), text)
+    }
+    // The replays of the worlds lie beside their store, by their names.
+    let replays = stack(Lists.List(Shell.Path))
+    if not m.list_all(one.text, ".replay", &replays) { return 1 }
+    for file in replays.used() {
+      let text = m.read(file.text) else { return Checkouts.cannot(&m, "read", file.text) }
+      add(&m.room, &bundle, m.room.joined([folder, "/replays/", Paths.name_of(file.text)]), text)
+    }
+    if not put(&m, m.room.joined([out, "/play/", folder_name]), bundle.used()) { return 1 }
+    for text in stack([folder_name, " ", Paths.name_of(root)]) { m.room.push_all(&plays, text) }
+    // The file `edit` of a store has a line for each of its worlds, which begins with the name.
+    let edit = m.room.joined([root, "/edit"])
+    let listed = m.read(edit) else { return Checkouts.cannot(&m, "read", edit) }
+    let lines = stack(Texts.Cursor(rest = listed))
+    while lines.rest != "" bound greatest(u32) {
+      let world = Texts.nth_part(lines.read_part('\n'), ' ', 0)
+      if any(for it in world_names.used() { it.text == world }) {
+        return Checkouts.refuse(first = "two folders of the page have a world `", second = world, third = "`")
+      }
+      m.room.push(&world_names, Shell.Path(text = world))
+      m.room.push(&plays, ' ')
+      m.room.push_all(&plays, world)
+    }
+    m.room.push(&plays, '\n')
+  }
+  return if put(&m, m.room.joined([out, "/plays"]), plays.used()) then 0 else 1
+}
+
+// Puts what the worlds in [folder] are made of behind [to], as the files of the folder [name]: their sources, the files
+// that constants of these name, and their replays. Returns `false`, and says so, if one cannot be read.
+positional fn add_worlds(m: &Shell.Shell, folder: [u8], name: [u8], to: &Lists.List(u8)) -> bool {
+  let files = stack(Lists.List(Shell.Path))
+  if not m.list_all(folder, ".puck", &files) { return false }
+  return add_sources(&m, files.used(), folder, name, &to) and add_folder(&m, folder, name, ".replay", &to)
+}
+
+// Puts the sources [files] of [folder] behind [to] as [add_files] does, and then the files that constants of these name:
+// a compiler in the page builds nothing of a module whose files are not there.
+positional fn add_sources(m: &Shell.Shell, files: [Shell.Path], folder: [u8], name: [u8], to: &Lists.List(u8)) -> bool {
+  let beside = stack(Lists.List(Shell.Path))
+  for one in files {
+    let r = stack(Texts.Cursor(rest = m.read(one.text) else ""))
+    while true bound greatest(u32) {
+      let named = Workspace.next_beside(&r) else { break }
+      let file = m.room.joined([Paths.folder_of(one.text), "/", named])
+      // The check tells of one that is not there.
+      if Shell.is_file(file) and not any(for it in beside.used() { it.text == file }) {
+        m.room.push(&beside, Shell.Path(text = file))
+      }
+    }
+  }
+  return add_files(&m, files, folder, name, &to) and add_files(&m, beside.used(), folder, name, &to)
+}
+
+// Puts the files of [folder] whose names end in [end] behind [to], as those of the folder [name]. Returns `false`, and
+// says so, if one cannot be read.
+positional fn add_folder(m: &Shell.Shell, folder: [u8], name: [u8], end: [u8], to: &Lists.List(u8)) -> bool {
+  let files = stack(Lists.List(Shell.Path))
+  if not m.list_all(folder, end, &files) { return false }
+  return add_files(&m, files.used(), folder, name, &to)
+}
+
+positional fn add_files(m: &Shell.Shell, files: [Shell.Path], folder: [u8], name: [u8], to: &Lists.List(u8)) -> bool {
+  for one in files {
+    let text = m.read(one.text) else {
+      let _ = Checkouts.cannot(&m, "read", one.text)
+      return false
+    }
+    let rest = one.text[length(folder)..] else ""
+    add(&m.room, &to, m.room.joined([name, rest]), text)
+  }
+  return true
+}
+
+// Puts a line with the path and the bytes of [text] behind [to], and then the text.
+positional fn add(room: &Supplies.Supply, to: &Lists.List(u8), path: [u8], text: [u8]) {
+  room.push_all(&to, path)
+  room.push(&to, ' ')
+  room.push_number(&to, length(text))
+  room.push(&to, '\n')
+  room.push_all(&to, text)
+}
+
+positional fn put(m: &Shell.Shell, path: [u8], bytes: [u8]) -> bool {
+  Shell.make_folders(path)
+  if not m.write(path, bytes, false) {
+    let _ = Checkouts.cannot(&m, "write", path)
+    return false
+  }
+  Shell.say(path)
+  Shell.say(" ")
+  Shell.say_number(length(bytes))
+  Shell.say("\n")
+  return true
+}

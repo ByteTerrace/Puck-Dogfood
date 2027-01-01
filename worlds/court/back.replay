@@ -1,0 +1,39 @@
+# Somebody plays, turns time back in the middle of the contacts, plays on another way, and looks through all views.
+world court
+seed 9
+
+1    gamepad 1
+2    gamepad 2
+3    press 2 west
+30   stick 1 left 1 0
+90   stick 1 left -0.6 0
+150  stick 1 left 0 0
+200  press 1 left_shoulder
+230  leave 2
+260  release 1 left_shoulder
+# A save here has nine panes that are still to break by themselves.
+261  holds court ba9f3c36db6dda3c76dffb1939623a62
+279  holds court 649b30b9b6e6563cb0f47687b5bdf004
+280  holds court 7bfaad00dabd3619381eb8f41c5f89b6
+321  holds court f03c79ea1d021da538962ce59b9a0c2c
+330  stick 1 left 0.8 0
+400  press 1 north
+402  release 1 north
+420  press 1 north
+422  release 1 north
+440  press 1 north
+442  release 1 north
+460  press 1 north
+462  release 1 north
+480  stick 1 left 0 0
+500  press 1 right_shoulder
+515  leave 1
+516  holds court c74647dcadc872f53f9f93a44ba71a86
+525  gamepad 1
+560  press 1 north
+562  release 1 north
+580  press 1 north
+582  release 1 north
+1500 holds court 9463c59321c913b4efd6eb255e6c4083
+6000 holds court 8b51129807c3541911bc6e7037b635bd
+6000 end

@@ -1,0 +1,33 @@
+#!/bin/sh
+# Holds the rules of AGENTS.md for every tool that pushes: nothing goes to `main`, no push drops commits.
+# The owner decides whether to delete another branch.
+#
+# Once in each clone: git config core.hooksPath .githooks
+# The owner can say PUCK_ALLOW_MAIN_PUSH=1 or PUCK_ALLOW_FORCE_PUSH=1 for one push.
+
+# Git uses an all-zero object name for a missing ref, with the width of the repository's hash.
+missing() {
+    case "$1" in
+        ""|*[!0]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -z "$remote_ref" ] && continue
+
+    if [ "$remote_ref" = "refs/heads/main" ] && [ "${PUCK_ALLOW_MAIN_PUSH:-0}" != "1" ]; then
+        echo "pre-push: main takes no direct push and is not deleted. Push another branch." >&2
+        exit 1
+    fi
+
+    missing "$local_sha" && continue
+
+    if ! missing "$remote_sha" && [ "${PUCK_ALLOW_FORCE_PUSH:-0}" != "1" ] &&
+        ! git merge-base --is-ancestor "$remote_sha" "$local_sha"; then
+        echo "pre-push: cannot confirm that $remote_ref keeps its commits. Fetch and merge them." >&2
+        exit 1
+    fi
+done
+
+exit 0

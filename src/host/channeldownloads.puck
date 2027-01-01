@@ -1,0 +1,405 @@
+/// Downloads from the server of a release channel (`spec/channel.md`): one GET at a time over plain TCP, to an IPv4
+/// address, for as long as bytes keep coming. An object goes into the store only if its bytes hash to the SHA-256
+/// digest that was asked for. This is no client for other services: for those there is `HttpRequests` of the standard
+/// modules.
+raw module ChannelDownloads
+import ContentStore
+import Durations
+import FileAccess
+import Os
+import Bytes
+import HttpMessages
+import Texts
+import Timers
+import Views
+
+// The statuses that HTTP has.
+const least_status = 100
+const most_status = 599
+
+// The bytes of the buffer of a [Connection], and of the line of a request.
+const buffer_bytes = 16384
+const request_room = 4096
+
+// The most that [ready] charges for one wait.
+const most_charged: Durations.Duration = Durations.milliseconds(100)
+const longest_slice = 50                         // Milliseconds of one wait in [ready].
+const slowest_rate = 4096                        // Bytes a second that keep a request alive.
+
+// sockaddr_in.
+const sockaddr_bytes = 16
+const af_inet = 2
+
+// The most characters of a channel's name (REL05), and the highest port.
+const channel_most = 32
+const highest_port = 65535
+
+/// What became of a download.
+export enum Outcome {
+  got
+  /// The connection ended within the response.
+  incomplete
+  /// Malformed HTTP response ([HttpMessages]), or one without the length of its body.
+  bad_status_line bad_field_line bad_length head_too_long
+  /// Request could not be formatted, addressed, connected, or sent.
+  unsent
+  /// Response bytes failed SHA-256 verification and were discarded.
+  wrong_digest
+  /// Store read or write failed; inspect [FileErrors.last].
+  store_failed
+  /// Response exceeded the caller's byte limit.
+  too_large
+  not_modified
+  not_found
+  /// Any other status of the server.
+  refused(u32 in least_status..=most_status)
+}
+
+/// Returns the number of [outcome] for the log: that of a status, or one below 100 for what went wrong here.
+export positional fn number_of(outcome: Outcome) -> u32 in 0..=most_status {
+  return match outcome {
+    got { 0 }
+    incomplete { 1 }
+    bad_status_line { 2 }
+    bad_field_line { 3 }
+    bad_length { 4 }
+    head_too_long { 7 }
+    unsent { 8 }
+    wrong_digest { 9 }
+    store_failed { 11 }
+    too_large { 12 }
+    not_modified { u32(HttpMessages.Status.not_modified) }
+    not_found { u32(HttpMessages.Status.not_found) }
+    refused(status) { status }
+  }
+}
+
+// The address of the channel's server.
+cell channel_server
+
+/// Takes [at], a NUL-terminated `"a.b.c.d:port"`, as the address of the channel's server. With an empty one, or null as
+/// at the start, nothing is fetched.
+export fn set_server(at: ptr) { store(ptr, address(channel_server), at) }
+
+/// Returns the address of the channel's server, or an empty text where [set_server] had none, or one of more than
+/// 65,536 bytes, which is no address.
+export fn server() -> [u8] { return Bytes.borrow_c_string(p = load(ptr, address(channel_server))) else "" }
+
+// Budget of silence for one request. Each received byte credits back time at 4 KiB/s up to it, so stalled servers
+// abort quickly while steady downloads continue.
+const silence: Durations.Duration = Durations.seconds(10)
+
+// Buffered TCP connection state; filled/at index buffer, patience is what is left of the silence, and length is that of
+// the body.
+struct Connection {
+  socket: u64
+  filled: u64
+  at: u64
+  patience: Durations.Duration
+  length: u64
+  buffer: [u8; buffer_bytes]
+}
+
+// Waits until the socket can send, or else until something has come. Returns false on failure, on quit, or when the
+// patience is over. Polls in slices of at most [longest_slice] ms so quit is noticed promptly, and charges at most
+// [most_charged] for each, so that process suspension does not consume the whole budget.
+fn ready(c: &Connection, sends: bool) -> bool {
+  while c.patience != Durations.Duration() and load(u32, Os.quit_cell()) == 0 bound greatest(u32) {
+    let from = Os.timer()
+    let slice = min(c.patience.whole_milliseconds() + 1, longest_slice)
+    let come = Os.poll(s = c.socket, sends = sends, milliseconds = slice) else { return false }
+    let charged = Durations.shorter(Os.timer().since(from), most_charged)
+    c.patience = c.patience.minus(charged) else Durations.Duration()
+    if come { return true }
+  }
+  return false
+}
+
+fn connect(c: &Connection, to: Endpoint) -> bool {
+  // sockaddr_in: AF_INET, then the port and the address with their high bytes first.
+  let place = stack(sockaddr_bytes)
+  store(u16, place, af_inet)
+  store(u16, place + 2, bswap(u16(to.port)))
+  store(u32, place + 4, bswap(to.ipv4))
+  c.socket = Os.open_socket()
+  if c.socket == 0 { return false }
+  if Os.connect(s = c.socket, to = place) or (Os.unfinished() and c.ready(true) and Os.connected(s = c.socket)) {
+    return true
+  }
+  Os.close_socket(s = c.socket)
+  return false
+}
+
+fn send(c: &Connection, bytes: [u8]) -> bool {
+  var rest = bytes
+  while length(rest) > 0 bound greatest(u32) {
+    let done = Os.send(s = c.socket, bytes = rest)
+    if done > 0 {
+      rest = rest[done..] else { return false }
+    } else if done == 0 or not Os.unfinished() or not c.ready(true) {
+      return false
+    }
+  }
+  return true
+}
+
+// Completes and sends the request whose first words [w] holds, with If-None-Match for a [known] digest, and reads the
+// head of the response. After Outcome.got the body follows, and the caller closes the socket.
+fn request(c: &Connection, w: &Texts.Writer, known: [u8]) -> Outcome {
+  let from = server()
+  let to = endpoint(server = from) else { return .unsent }
+  w.write(" HTTP/1.1\r\nHost: ")
+  w.write(from)
+  if length(known) != 0 {
+    w.write("\r\nIf-None-Match: \"")
+    w.write_hex(known)
+    w.write("\"")
+  }
+  w.write("\r\n\r\n")
+  let all = w.written() else { return .unsent }
+  c.patience = silence
+  c.filled = 0
+  c.at = 0
+  if not c.connect(to) { return .unsent }
+  let outcome = if c.send(all) then c.receive_head() else .unsent
+  if outcome != .got { Os.close_socket(s = c.socket) }
+  return outcome
+}
+
+fn more(c: &Connection) -> bool {
+  let room = c.buffer[c.filled..] else { return false }
+  if length(room) == 0 or not c.ready(false) { return false }
+  let got = Os.receive(s = c.socket, to = &room)
+  if got <= 0 { return false }
+  let credit = Durations.seconds(u64(min(got, buffer_bytes))).divided(slowest_rate)
+  c.patience = Durations.shorter(c.patience.plus(credit) else Durations.longest, silence)
+  c.filled = min(sat(c.filled + u64(got)), length(c.buffer))
+  return true
+}
+
+// The most bytes of a head, with its empty line (`spec/channel.md` §1).
+const most_head: u64 = 8192
+
+// Says what the head [text] says: Outcome.got for the status 200, with the length of the body in [body], or why there is
+// none. Returns none if the response is still to come behind it.
+fn read_head(text: [u8], body: &[u64; 1]) -> Outcome? {
+  let head = stack(HttpMessages.ResponseHead)
+  let fault = HttpMessages.read_response_head(text, false, &head)
+  // The server of a channel speaks 1.1, and gives the length of each body.
+  if fault == .first_line or head.is_1_0 { return .bad_status_line }
+  if fault == .field_line { return .bad_field_line }
+  if fault == .body_length { return .bad_length }
+  if HttpMessages.is_interim(&head) { return none }
+  if head.body.framing == .chunked or head.body.framing == .until_close { return .bad_length }
+  body[0] = head.body.length
+  if head.status == u32(HttpMessages.Status.ok) { return .got }
+  if head.status == u32(HttpMessages.Status.not_modified) { return .not_modified }
+  if head.status == u32(HttpMessages.Status.not_found) { return .not_found }
+  return .refused(clamp(head.status, least_status, most_status))
+}
+
+fn receive_head(c: &Connection) -> Outcome {
+  for turn in 0..buffer_bytes {
+    let outcome = c.buffered_head() else {
+      if not c.more() { return .incomplete }
+      continue
+    }
+    return outcome
+  }
+  return .incomplete
+}
+
+// Reads the head of the response if all of it has come. It stands behind those that only say that it is under way.
+fn buffered_head(c: &Connection) -> Outcome? {
+  let body = stack([u64; 1])
+  for _ in 0..=HttpMessages.most_interim {
+    let come = c.buffer[c.at..min(c.filled, buffer_bytes)] else { return none }
+    match HttpMessages.find_head(come, most_head) {
+      incomplete { return none }
+      too_long { return .head_too_long }
+      complete(bytes) {
+        sat(c.at += bytes)
+        let outcome = read_head(text = come[0..bytes] else "", body = body) else { continue }
+        c.length = body[0]
+        return outcome
+      }
+    }
+  }
+  return .bad_status_line
+}
+
+example {
+  let c = stack(Connection)
+  let wire: [u8] = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nx\r\n\r\n"
+  Views.copy(to = c.buffer, from = wire)
+  c.filled = length(wire) - 6
+  c.buffered_head() == none
+  c.filled = length(wire)
+  (c.buffered_head() else .incomplete) == .got
+  c.at == length(wire) - 5 and c.length == 5
+  c.at = 0
+  c.buffer[0] = 'X'
+  (c.buffered_head() else .incomplete) == .bad_status_line
+  c.at = 0
+  c.filled = most_head
+  Views.clear(of = c.buffer)
+  (c.buffered_head() else .incomplete) == .head_too_long
+}
+
+// What this client asks for beyond [HttpMessages], and how it names what that refuses.
+example {
+  let body = stack([u64; 1])
+  (read_head(text = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n", body = body) else .unsent) == .got
+  (read_head(text = "HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\n", body = body) else .got) == .bad_status_line
+  (read_head(text = "HTTP/1.1 200 OK\nContent-Length: 5\r\n\r\n", body = body) else .got) == .bad_status_line
+  (read_head(text = "HTTP/1.1 200 OK\r\nContent-Length: 5\rX: 1\r\n\r\n", body = body) else .got) == .bad_field_line
+  let two = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n"
+  (read_head(text = two, body = body) else .got) == .bad_length
+  (read_head(text = "HTTP/1.1 200 OK\r\n\r\n", body = body) else .got) == .bad_length
+  (read_head(text = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", body = body) else .got) == .bad_length
+  (read_head(text = "HTTP/1.1 304 Not Modified\r\n\r\n", body = body) else .got) == .not_modified
+  (read_head(text = "HTTP/1.1 101 A\r\n\r\n", body = body) else .got) == .refused(101)
+}
+
+// Returns up to most unread bytes (valid until the next call), or none on EOF/error.
+fn next(c: &Connection, most: u64) -> [u8]? {
+  if c.at >= c.filled {
+    c.at = 0
+    c.filled = 0
+    if not c.more() { return none }
+  }
+  let come = c.buffer[c.at..min(c.filled, buffer_bytes)] else { return none }
+  let part = come[0..min(length(come), most)]
+  sat(c.at += length(part))
+  return part
+}
+
+/// Maximum object download size in bytes (`2^32 - 1`).
+export const object_most: u64 = FileAccess.largest_file
+
+/// Maximum manifest or certificate size in bytes (1 MiB).
+export const text_most: u64 = 1048576
+
+/// Downloads object [name] from the server into the store, verifying its SHA-256 content digest before storing. Rejects
+/// responses larger than [most] bytes before writing body bytes to disk.
+export fn download_object(name: [u8; 32], most: u64) -> Outcome {
+  if most > object_most { return .too_large }
+  let w = stack(ContentStore.Writer)
+  if not w.begin() { return .store_failed }
+  let outcome = request_object(name = name, most = most, w = &w)
+  if outcome != .got {
+    w.abandon()
+    return outcome
+  }
+  return outcome_of(kept = w.finish(folder = .objects, name = name))
+}
+
+fn request_object(name: [u8; 32], most: u64, w: &ContentStore.Writer) -> Outcome {
+  let line = stack(Texts.Writer(to = stack([u8; request_room])))
+  line.write("GET /o/")
+  line.write_hex(name)
+  let c = stack(Connection)
+  let outcome = c.request(w = &line, known = "")
+  if outcome != .got { return outcome }
+  let stored = c.store_body(most = most, w = &w)
+  Os.close_socket(s = c.socket)
+  return stored
+}
+
+fn store_body(c: &Connection, most: u64, w: &ContentStore.Writer) -> Outcome {
+  var left = c.length
+  if left > most { return .too_large }
+  while left > 0 bound greatest(u32) {
+    let part = c.next(left) else { return .incomplete }
+    if not w.part(part) { return .store_failed }
+    sat(left -= length(part))
+  }
+  return .got
+}
+
+/// Fetches the [channel] head from the server into [to], setting [head.rest] to the received slice. Sends If-None-Match
+/// with lowercase hex [known] when [known] is non-empty, and returns [Outcome.not_modified] on HTTP 304.
+export fn download_channel_head(channel: [u8], known: [u8], to: &[u8], head: &Texts.Cursor) -> Outcome {
+  let line = stack(Texts.Writer(to = stack([u8; request_room])))
+  line.write("GET /c/")
+  line.write(channel)
+  line.write("/head")
+  let c = stack(Connection)
+  let outcome = c.request(w = &line, known = known)
+  if outcome != .got { return outcome }
+  let body = c.read_body(&to)
+  Os.close_socket(s = c.socket)
+  if body == .got { head.rest = to[0..min(c.length, length(to))] }
+  return body
+}
+
+fn read_body(c: &Connection, to: &[u8]) -> Outcome {
+  var rest = &to[0..c.length] else { return .too_large }
+  while length(rest) > 0 bound greatest(u32) {
+    let part = c.next(length(rest)) else { return .incomplete }
+    if length(part) > length(rest) { return .incomplete }
+    Views.copy(to = rest, from = part)
+    rest = rest[length(part)..]
+  }
+  return .got
+}
+
+/// Opens verified object [name] from the store, fetching it first if it is absent or corrupt and there is a [server].
+/// Returns [Outcome.too_large] if the object exceeds [most] bytes. Call [FileAccess.drop] on [to.rest] when done.
+export fn open_or_download(name: [u8; 32], most: u64, to: &Texts.Cursor) -> Outcome {
+  let held = opened(name = name, to = &to)
+  if held == .got {
+    if length(to.rest) <= most { return .got }
+    FileAccess.drop(file = to.rest)
+    return .too_large
+  }
+  if held == .store_failed or length(server()) == 0 { return held }
+  let outcome = download_object(name = name, most = most)
+  if outcome == .not_found and held == .wrong_digest { return .wrong_digest }
+  if outcome != .got { return outcome }
+  return if opened(name = name, to = &to) == .got then .got else .store_failed
+}
+
+fn outcome_of(kept: FileAccess.Result) -> Outcome {
+  return match kept {
+    good { .got }
+    absent { .not_found }
+    wrong { .wrong_digest }
+    refused, cut { .store_failed }
+  }
+}
+
+fn opened(name: [u8; 32], to: &Texts.Cursor) -> Outcome {
+  return outcome_of(kept = ContentStore.open_object(folder = .objects, name = name, to = &to))
+}
+
+/// Returns `true` if [text] is a valid channel name: 1..=32 ASCII bytes from a-z, 0-9, or `-` (REL05).
+export fn is_channel_name(text: [u8]) -> bool {
+  return length(text) > 0
+      and length(text) <= channel_most
+      and all(for c in text { (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or c == '-' })
+}
+
+/// Where a server is, both numbers as the processor has them.
+export struct Endpoint { ipv4: u32 port: u32 in 1..=highest_port }
+
+/// Reads [server], `a.b.c.d:port`, or returns `none` if it is anything else.
+export fn endpoint(server: [u8]) -> Endpoint? {
+  if length(server) > length("255.255.255.255:65535") { return none }
+  let r = stack(Texts.Cursor(rest = server))
+  var ipv4: u32 = 0
+  for i in 0..4 {
+    let octet = r.read_until(if i < 3 then '.' else ':') else { return none }
+    let n = Texts.parse_u64(text = octet) else { return none }
+    if n > 255 { return none }
+    ipv4 = (ipv4 << 8) | u32(n)
+  }
+  let port = Texts.parse_u64(text = r.rest) else { return none }
+  return if port == 0 or port > highest_port then none else Endpoint(ipv4 = ipv4, port = u32(port))
+}
+
+/// Returns `true` if [text] is a canonical IPv4 endpoint (a.b.c.d:port, port `1..=65535`).
+export fn is_server_address(text: [u8]) -> bool {
+  let _ = endpoint(server = text) else { return false }
+  return true
+}

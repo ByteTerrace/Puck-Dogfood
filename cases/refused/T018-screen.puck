@@ -1,0 +1,7 @@
+module Refused
+// says T018 "A graphics pass must start with `screen`"
+pass deep: graphics(depth) {
+  vertex(i: vertex_index) -> position { (corner(i), 0, 1) }
+  fragment -> color0 { (1, 0, 0, 1) }
+  draw 3
+}

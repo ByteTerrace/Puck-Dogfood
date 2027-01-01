@@ -1,0 +1,16 @@
+// What no variant holds.
+raw module Payloads
+struct Row { cells: [u8; 4] }
+struct Name { text: [u8] }
+// says T026 "A view"
+enum A { none text([u8]) }
+// says T026 "An address cannot be an enum payload"
+enum B { none at(ptr) }
+// says T026 "A `float32` cannot be an enum payload"
+enum C { none far(float32) }
+// says T026 "`Row` cannot be an enum payload"
+enum D { none row(Row) }
+// says T026 "A view cannot be an enum payload"
+enum E { none name(Name) }
+// says T026 "Only a parameter can specify a view length"
+enum F { none row([u8; 4]) }

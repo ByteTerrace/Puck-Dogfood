@@ -1,0 +1,29 @@
+module Main
+struct Unit { hp: u32 = 9 }
+state { units: [Unit; 2] who: Unit? = Unit() main: Unit = Unit() nums: [u32; ..=4] }
+fn hurt(unit: &Unit) { unit.hp = 1 }
+tick {
+  if let seen = who {
+    // says N011 placeholder "`seen` is a copy of `who`"
+    seen.hp = 1
+  }
+  let one = main
+  // says N011 "`one` is a copy of `main`"
+  one.hp = 1
+  for i in 0..2 {
+    // says N011 "Loop counter `i` is read-only"
+    i = 1
+  }
+  for n in nums {
+    // says N011 "`n` copies a member of `nums`"
+    n = 1
+  }
+}
+fn all(units: [Unit]) {
+  // says N011 "`u` is a copy of an element of `units`"
+  for u in units { u.hp = 1 }
+}
+fn heal(unit: Unit) {
+  // says N011 "`unit` is read-only"
+  unit.hp = 9
+}

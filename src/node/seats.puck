@@ -1,0 +1,392 @@
+/// From the input of the players ([Devices.Connected]) to what a tick of a world gets of it, and from what a world
+/// exports to what the machine does for it (`spec/input.md` §7 and §8).
+// Raw: a record goes into the input as it lies in memory, and a table of bindings is read where it lies in a state.
+raw module Seats
+import Bindings
+import PlayerDevices
+import Devices
+import Haptics
+import Gamepads
+import Datagrams
+import Plans
+import Players
+import Refusals
+import ReplayFiles
+import Texts
+import Views
+import InputRequests
+import TextInput
+
+// What a seat can take: a gamepad, all devices of a player, or commands of one player or of several, what the first
+// player writes, and datagrams.
+const gamepad: [u8; 32] = layout(Gamepads.Gamepad)
+const every_device: [u8; 32] = layout(PlayerDevices.State)
+const given: [u8; 32] = layout(Bindings.Given)
+const words: [u8; 32] = layout(TextInput.Text)
+const batch: [u8; 32] = layout(Datagrams.Batch)
+
+/// Returns [Refusals.Why.none] if every seat in [p] takes something of these, or [Refusals.Why.seat] otherwise.
+export fn reaches(p: &Plans.Plan) -> Refusals.Why {
+  return if all(for seat in p.seats {
+    seat.record == gamepad[..]
+        or seat.record == every_device[..]
+        or seat.record == given[..]
+        or (seat.places == 0 and (seat.record == words[..] or seat.record == batch[..]))
+  }) then .none else .seat
+}
+
+/// Returns true if a player at [seat] uses the whole keyboard. Else only the keys that stand for a gamepad are heard.
+export fn takes_keys(seat: &Plans.Seat) -> bool { return seat.record == every_device[..] or seat.record == given[..] }
+
+/// Returns true if no player sits at [seat].
+export fn takes_nobody(seat: &Plans.Seat) -> bool { return seat.record == words[..] or seat.record == batch[..] }
+
+/// What was heard of a player by the table of the world where that one is.
+export struct Meaning {
+  reader: Bindings.Reader
+  turn: u32                   // Which turn of the focus that was, by [Focus.turn_of].
+  world: u32                  // 1 + the world whose table it is, or 0.
+  count: u32 in 0..=Bindings.binds_most
+  binds: [Bindings.Bind; Bindings.binds_most]
+}
+
+// Goes over to the table of [world], which can be another one with each tick. What was heard before the focus was
+// elsewhere is not true any more.
+fn follow(b: &Meaning, world: u32, turn: u32, binds: [Bindings.Bind], time: u32) {
+  if b.turn != turn {
+    Views.clear(of = view_from_pointer(&[u8], address(b.reader), size(Bindings.Reader)))
+    b.turn = turn
+    b.world = 0
+    b.count = 0
+  }
+  let now = binds[0..min(length(binds), Bindings.binds_most)]
+  let was = b.binds[0..b.count]
+  let is_same = b.world == sat(world + 1)
+      and length(now) == b.count
+      and not any(for i in 0..length(now) where b.binds[i] != now[i])
+  if is_same { return }
+  b.reader.change_table(was = was, now = now, time = time)
+  b.world = sat(world + 1)
+  b.count = u32(length(now))
+  for i in 0..length(now) { b.binds[i] = now[i] }
+}
+
+// What [person] wants by the table of [b]. It has to hear every tick, also of a player who has no device or whom a question
+// takes along: whoever lets go then would hold on for ever.
+fn hear(b: &Meaning, devices: &Devices.Connected, person: u32 in 0..Players.people, now: u32) -> Bindings.Given {
+  return devices.given_of(reader = &b.reader, binds = b.binds[0..b.count], player = person, now = now)
+}
+
+/// Ends the turn of [person], also of one who has no device any more: what a gamepad did in the tick in which it left
+/// would else be a press of the next one that takes its place. Letters of the layout wait until the first player is
+/// told of them, who alone has the keyboard. Another one ends the turn in a world that is sealed on another thread, so
+/// for that one nobody touches them here.
+export fn end_turn(devices: &Devices.Connected, person: u32 in 0..Players.people, is_there: bool, now: u32) {
+  if is_there or person != 0 {
+    devices.rest(player = person, now = now)
+    return
+  }
+  let low = devices.keys.told[0]
+  let high = devices.keys.told[1]
+  devices.rest(player = person, now = now)
+  devices.keys.told[0] = low
+  devices.keys.told[1] = high
+}
+
+/// Whether the world exports [what] as a `bool` that is true.
+export fn says(p: &Plans.Plan, state: [u8], what: Plans.Offer) -> bool {
+  let value = Plans.offered(p = &p, state = state, what = what)
+  return length(value) == 1 and value[0] != 0
+}
+
+// Whether somebody writes in the world.
+fn is_writing(p: &Plans.Plan, state: [u8]) -> bool {
+  let writing = Plans.offered(p = &p, state = state, what = .writing)
+  return length(writing) == size(TextInput.Writing) and TextInput.Writing(address(writing)).on
+}
+
+// The table by which the world gets the commands of its players.
+fn binds_of(p: &Plans.Plan, state: [u8]) -> [Bindings.Bind] {
+  let table = Plans.offered(p = &p, state = state, what = .commands)
+  let rows = length(table) / size(Bindings.Bind)
+  let count = if rows * size(Bindings.Bind) == length(table) then rows else 0
+  return view_from_pointer([Bindings.Bind], address(table), count)
+}
+
+/// Appends the seat commands of [world] to [w] in plan seat order: what the devices of the players give who have a
+/// place there, what the first one wrote, and [datagrams] or none. Where one of [lines] says what a seat of the world
+/// [name] gets, as a replay can, it gets that. The device of a player with a bit in [held] is at rest, whatever it
+/// does, and so is that of one whose focus is on another part of the window. Omits a seat of a single record that is
+/// all zeros, and one of optional records without a device (INP05). Whoever was told of something at [now] is not told
+/// of it again.
+export fn commands(
+  w: &Texts.Writer,
+  devices: &Devices.Connected,
+  meanings: &[Meaning; Players.people],
+  players: &Players.Table,
+  world: u32,
+  held: u32,
+  p: &Plans.Plan,
+  state: [u8],
+  datagrams: [u8],
+  name: [u8],
+  lines: [ReplayFiles.Step],
+  now: u32,
+) {
+  let seats = p.seats
+  let before = w.used
+  w.write_value(0u16)
+  var count: u32 = 0
+  for i in 0..length(seats) bound Plans.listed_most {
+    let seat = &seats[i]
+    let bytes = seat.layout.bytes
+    // The record is made where it goes, behind its head, and stays there if it says anything.
+    let to = &w.to[w.used + 4..][0..bytes] else { return }
+    Views.clear(of = to)
+    var is_told = false
+    if seat.record == batch[..] {
+      if length(datagrams) == bytes { Views.copy(to = to, from = datagrams) }
+      is_told = length(datagrams) == bytes
+    } else if seat.record == words[..] {
+      write_for(
+        devices = &devices,
+        players = &players,
+        world = world,
+        held = held,
+        writing = is_writing(p = &p, state = state),
+        to = &TextInput.Text(address(to)),
+      )
+      is_told = not Views.is_zero(of = to)
+    } else {
+      let of = if seat.record == gamepad[..] then size(Gamepads.Gamepad)
+          else if seat.record == every_device[..] then size(PlayerDevices.State)
+          else size(Bindings.Given)
+      let step = bytes / max(seat.count(), 1)
+      for k in 0u32..Players.most {
+        let place = &players.places[k]
+        if place.mark == 0 or place.world != world or place.seat != i or place.place >= seat.count() { continue }
+        // An optional record begins with a byte that says whether it is there, and ends with the record.
+        let own = to[place.place * u64(step)..][0..step] else { continue }
+        let person = Players.person_of(k)
+        let has_device = devices.has(player = person)
+        let is_here = devices.focus.world_of(person) == Players.way_of(k)
+        let is_there = seat.places == 0 or has_device
+        if seat.places != 0 and has_device { own[0] = 1 else { continue } }
+        let record = own[step - of..] else { continue }
+        if not is_here or length(record) != of { continue }
+        let is_told_of = is_there and held & (1 << k) == 0
+        if seat.record == given[..] {
+          let heard = &meanings[person]
+          let binds = binds_of(p = &p, state = state)
+          follow(b = &heard, world = world, turn = devices.focus.turn_of(person), binds = binds, time = now)
+          let now_given = heard.hear(devices = &devices, person = person, now = now)
+          if is_told_of { Bindings.Given(address(record)) = now_given }
+        } else if is_told_of and seat.record == gamepad[..] {
+          Gamepads.Gamepad(address(record)) = devices.gamepad_of(player = person, now = now, all = true)
+        } else if is_told_of {
+          let moves = says(p = &p, state = state, what = .motion)
+          PlayerDevices.State(address(record)) = devices.devices_of(player = person, now = now, moves = moves)
+        }
+        end_turn(devices = &devices, person = person, is_there = is_told_of, now = now)
+      }
+      is_told = not Views.is_zero(of = to)
+    }
+    for one in lines {
+      if one.act != .seat or one.number != i or one.world != name { continue }
+      is_told = Texts.read_hex(text = one.words, to = to) and not Views.is_zero(of = to)
+    }
+    if not is_told { continue }
+    w.write_value(wrap(u16(i)))
+    w.write_value(wrap(u16(bytes)))
+    w.write(to)
+    count = sat(count + 1)
+  }
+  let place = &w.to[before..][0..2] else { return }
+  store(u16, place, u16(min(count, greatest(u16))))
+}
+
+fn write_for(
+  devices: &Devices.Connected,
+  players: &Players.Table,
+  world: u32,
+  held: u32,
+  writing: bool,
+  to: &TextInput.Text,
+) {
+  if place_in(devices = &devices, players = &players, person = 0, world = world) == none { return }
+  let way: u32 in 0..Players.ways = devices.focus.world_of(0) else { return }
+  if writing and held & (1 << Players.player_in(0, way)) == 0 {
+    devices.words_of(words = &to)
+  } else {
+    devices.forget_words()
+  }
+}
+
+// The place of [person] in [world], if the focus is on it.
+fn place_in(
+  devices: &Devices.Connected,
+  players: &Players.Table,
+  person: u32 in 0..Players.people,
+  world: u32,
+) -> Players.Place? {
+  let way: u32 in 0..Players.ways = devices.focus.world_of(person) else { return none }
+  let place = players.places[Players.player_in(person, way)]
+  return if place.mark != 0 and place.world == world then place else none
+}
+
+/// Says to the thread of the window what the players of [world] ask of the machine after a tick. [front] says whether
+/// the first one has the focus on it, or would have it with a place there.
+export fn request(
+  requests: &InputRequests.Requests,
+  devices: &Devices.Connected,
+  players: &Players.Table,
+  world: u32,
+  front: bool,
+  p: &Plans.Plan,
+  state: [u8],
+  now: u64,
+) {
+  let effects = Plans.offered(p = &p, state = state, what = .haptics)
+  shake(requests = &requests, devices = &devices, players = &players, world = world, effects = effects, now = now)
+  if not front { return }
+  let some = stack([0u32])
+  var keys = false
+  if let place = place_in(devices = &devices, players = &players, person = 0, world = world) {
+    if let seat = &p.seats[place.seat] { keys = takes_keys(seat = &seat) }
+  }
+  // The controls of the player are keys too, where there are several parts.
+  if keys or devices.focus.count > 1 { some[0] = some[0] | InputRequests.keys }
+  devices.focus.asks_alone = keys and says(p = &p, state = state, what = .mouse)
+  if devices.focus.is_alone() { some[0] = some[0] | InputRequests.mouse }
+  if says(p = &p, state = state, what = .motion) { some[0] = some[0] | InputRequests.motion }
+  let writing = Plans.offered(p = &p, state = state, what = .writing)
+  if length(writing) == size(TextInput.Writing) {
+    requests.writing = TextInput.Writing(address(writing))
+    if requests.writing.on { some[0] = some[0] | InputRequests.text }
+  }
+  requests.request(some[0])
+}
+
+// Says what the gamepads of the players of [world] do from its tick at [now] on. [effects] has the bytes of its export
+// `haptics`.
+fn shake(
+  requests: &InputRequests.Requests,
+  devices: &Devices.Connected,
+  players: &Players.Table,
+  world: u32,
+  effects: [u8],
+  now: u64,
+) {
+  let haptics = stack([Haptics.Effects?; Players.people])
+  let numbers = stack([u32; Players.people])
+  var has_player = false
+  for k in 0u32..Players.people {
+    numbers[k] = if devices.entries[k].is_here then devices.entries[k].device else 0
+    // No world moves the gamepad of somebody whose focus is elsewhere.
+    if devices.focus.world_of(k) == none { haptics[k] = Haptics.at_rest(k) }
+    // Of the players of other worlds this one says nothing.
+    let place = place_in(devices = &devices, players = &players, person = k, world = world) else { continue }
+    has_player = true
+    let one = effects[place.place * size(Haptics.Effects)..][0..size(Haptics.Effects)] else ""
+    haptics[k] = if length(one) == size(Haptics.Effects) then Haptics.Effects(address(one)) else Haptics.at_rest(k)
+  }
+  if has_player { InputRequests.set_haptics(r = &requests, devices = numbers, haptics = &haptics, now = now) }
+}
+
+// What a trial asks for its players.
+struct Trial { requests: InputRequests.Requests devices: Devices.Connected players: Players.Table }
+
+// The world [world] has ticked at [now], and the large motor of its player is to turn with [low].
+fn ticks(t: &Trial, world: u32, low: u8, now: u64) {
+  let own = stack(Haptics.Effects(low = low))
+  let effects = view_from_pointer([u8], address(own), size(Haptics.Effects))
+  shake(requests = &t.requests, devices = &t.devices, players = &t.players, world = world, effects = effects, now = now)
+}
+
+// How the large motor of [player] turns at [now], as the thread of the window reads it.
+fn motor_of(t: &Trial, player: u32 in 0..Players.people, now: u64) -> u8? {
+  let to = stack(Haptics.Effects)
+  let device = t.devices.entries[player].device
+  if InputRequests.haptics_of(r = &t.requests, device = device, now = now, to = &to) == none { return none }
+  return to.low
+}
+
+// Two players in two worlds. The world of the second one stops while the gamepad rumbles, and the other one ticks on.
+example {
+  let t = stack(Trial)
+  for k in 0u32..2 {
+    t.devices.entries[k].is_here = true
+    t.devices.entries[k].device = k + 5
+    t.players.sit(player = k, world = k, seat = 0, place = 0)
+  }
+  let step = 16000000u64
+  ticks(t = &t, world = 1, low = 200, now = 60 * step)
+  for n in 60u64..90 {
+    ticks(t = &t, world = 0, low = 90, now = n * step)
+    motor_of(t = &t, player = 0, now = n * step) == 90
+    // It ends 250 ms after the last tick of its own world.
+    motor_of(t = &t, player = 1, now = n * step) == (if n <= 75 then 200 else 0)
+  }
+}
+
+// Both in one world, which goes on when the second one goes over to another. What it said of that one ends all the same.
+example {
+  let t = stack(Trial)
+  for k in 0u32..2 {
+    t.devices.entries[k].is_here = true
+    t.devices.entries[k].device = k + 5
+    t.players.sit(player = k, world = 0, seat = 0, place = 0)
+  }
+  let step = 16000000u64
+  ticks(t = &t, world = 0, low = 200, now = 60 * step)
+  t.players.sit(player = 1, world = 1, seat = 0, place = 0)
+  for n in 61u64..90 {
+    ticks(t = &t, world = 0, low = 200, now = n * step)
+    motor_of(t = &t, player = 1, now = n * step) == (if n <= 75 then 200 else 0)
+  }
+  ticks(t = &t, world = 1, low = 30, now = 90 * step)
+  motor_of(t = &t, player = 1, now = 90 * step) == 30
+}
+
+// A gamepad that presses and leaves within a tick is no press of the one that takes its place, and a command that it
+// began is over.
+example {
+  let t = stack(Trial)
+  let b = stack(Meaning)
+  let ring = stack(Devices.Ring)
+  b.binds[0] = Bindings.Bind(control = 256, command = 4)
+  b.count = 1
+  ring.open(0)
+  ring.put(kind = .gamepad, code = 1, device = 5, value = 1, time = 0)
+  ring.put(kind = .button, code = 0, device = 5, value = 1, time = 1)
+  not ring.take(&t.devices)
+  Bindings.is_on(given = b.hear(devices = &t.devices, person = 0, now = 16000), command = 4)
+  end_turn(devices = &t.devices, person = 0, is_there = true, now = 16000)
+  ring.put(kind = .button, code = 1, device = 5, value = 1, time = 17000)
+  ring.put(kind = .gamepad, code = 1, device = 5, value = 0, time = 18000)
+  ring.put(kind = .letter, code = 16, device = 0, value = 'q', time = 18000)
+  not ring.take(&t.devices) and not t.devices.has(0)
+  b.hear(devices = &t.devices, person = 0, now = 32000).on == 0
+  end_turn(devices = &t.devices, person = 0, is_there = false, now = 32000)
+  ring.put(kind = .gamepad, code = 1, device = 6, value = 1, time = 33000)
+  not ring.take(&t.devices)
+  t.devices.gamepad_of(player = 0, now = 48000, all = true) == Gamepads.Gamepad()
+  b.hear(devices = &t.devices, person = 0, now = 48000) == Bindings.Given(
+        letter = t.devices.devices_of(player = 0, now = 48000, moves = false).letter,
+      )
+  t.devices.devices_of(player = 0, now = 48000, moves = false).letter != 0
+}
+
+example {
+  let t = stack(Trial)
+  t.players.sit(player = 0, world = 1, seat = 0, place = 0)
+  t.devices.keys.waiting[0] = 'a'
+  t.devices.keys.typed = 1
+  t.devices.keys.composed[0] = 'b'
+  t.devices.keys.composed_count = 1
+  let now = stack(TextInput.Text)
+  write_for(devices = &t.devices, players = &t.players, world = 2, held = 0, writing = true, to = &now)
+  now.typed_count == 0 and t.devices.keys.typed == 1
+  write_for(devices = &t.devices, players = &t.players, world = 1, held = 1, writing = true, to = &now)
+  now.typed_count == 0 and now.composed_count == 0 and t.devices.keys.typed == 0 and t.devices.keys.composed_count == 0
+}

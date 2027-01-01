@@ -1,0 +1,472 @@
+/// Encodes, validates, and applies TickInput records and the replays that are made of them (`spec/input.md` §2).
+module Inputs
+import BitSets
+import Identities
+import Plans
+import Readers
+import Refusals
+import Texts
+import Views
+
+/// Byte offset of the first tick record in a replay, behind its head.
+export const first: u64 = size(Identities.ReplayHead)
+/// Bytes of a tick record before its lists, without a switch.
+export const head: u64 = 9
+
+// Offset of the flags in a tick record, behind the tick.
+const flags_at: u64 = 8
+// Bytes of a new asker behind its row: the id of its world and its place.
+const asker_rest = 36
+
+/// Returns `true` if the tick of [record] failed when it was recorded, so that it is the last one.
+export fn has_failed(record: [u8]) -> bool {
+  let flags = record[flags_at] else { return false }
+  return flags & Identities.tick_failed != 0
+}
+
+/// Sets in the first [head] bytes of [record] that its tick failed.
+export fn mark_failed(record: &[u8]) {
+  let flags = record[flags_at] else { return }
+  record[flags_at] = flags | Identities.tick_failed else { return }
+}
+
+/// Writes the header for tick [t] into [w], optionally carrying a 32-byte switch [plan] digest (or empty for none). The
+/// lists follow: routes, players, seat commands, samples, new askers, questions and answers, each with its count
+/// prefixed.
+export fn begin(w: &Texts.Writer, t: u64, plan: [u8]) {
+  w.write_value(t)
+  w.write([if length(plan) == 0 then 0 else Identities.tick_switches])
+  w.write(plan)
+}
+
+/// Validates the TickInput for tick [t] at [r] against [p]'s seats and ports (`spec/input.md`). When [alone] is `true`
+/// (a replay), rejects any plan-switch flag ([Refusals.Why.not_recorded]) and accepts a tick that failed.
+export fn read(r: &Readers.Reader, t: u64, p: &Plans.Plan, alone: bool) -> Refusals.Why {
+  let tick = r.long()
+  let flags = r.byte()
+  // Only the last record of a replay can have failed. [replayed] checks its place.
+  if flags > (if alone then Identities.tick_switches | Identities.tick_failed else Identities.tick_switches) {
+    return .flags
+  }
+  if flags & Identities.tick_switches != 0 {
+    if alone { return .not_recorded }
+    r.skip(32)
+  }
+  var next: u32 = 0
+  for i in 0..Readers.half(r = &r) {
+    let port = r.half()
+    r.skip(32)
+    if r.cut { return .input_cut }
+    if port < next { return .command_order }
+    if port >= length(p.ports) + length(p.asks) + length(p.data) { return .absent }
+    next = wrap(port + 1)
+  }
+  // Players, new askers and answers are sorted by their seat, function or ask, and then by place or asker.
+  var least: u64 = 0
+  for i in 0..Readers.half(r = &r) {
+    let index = r.half()
+    let place = r.word()
+    r.skip(8)
+    if r.cut { return .input_cut }
+    let seat = &p.seats[index] else { return .absent }
+    if place >= seat.count() { return .absent }
+    let key = (u64(index) << 32) | place
+    if key < least { return .command_order }
+    least = wrap(key + 1)
+  }
+  next = 0
+  for i in 0..Readers.half(r = &r) {
+    let seat = r.half()
+    let command = r.string()
+    if r.cut { return .input_cut }
+    if seat < next { return .command_order }
+    if Views.is_zero(of = command) { return .command_blank }
+    let why = p.accepts(seat = seat, command = command)
+    if why != .none { return why }
+    next = wrap(seat + 1)
+  }
+  next = 0
+  for i in 0..Readers.half(r = &r) {
+    let port = r.half()
+    r.skip(8)
+    let record = r.long_text()
+    if r.cut { return .input_cut }
+    if port < next { return .command_order }
+    let why = p.takes(port = port, record = record)
+    if why != .none { return why }
+    next = wrap(port + 1)
+  }
+  least = 0
+  for i in 0..Readers.half(r = &r) {
+    let index = r.half()
+    let asker = r.word()
+    r.skip(asker_rest)
+    if r.cut { return .input_cut }
+    let answer = &p.answers[index] else { return .absent }
+    if asker >= answer.askers { return .absent }
+    let key = (u64(index) << 32) | asker
+    if key < least { return .command_order }
+    least = wrap(key + 1)
+  }
+  let asked = questions(&p, &r)
+  if asked != .none { return asked }
+  least = 0
+  for i in 0..Readers.half(r = &r) {
+    let index = r.half()
+    let place = r.word()
+    r.skip(8)
+    let answer = r.long_text()
+    if r.cut { return .input_cut }
+    let ask = &p.asks[index] else { return .absent }
+    if place >= ask.places { return .absent }
+    let key = (u64(index) << 32) | place
+    if key < least { return .command_order }
+    let why = p.takes_answer(i = index, answer = answer)
+    if why != .none { return why }
+    least = wrap(key + 1)
+  }
+  if r.cut { return .input_cut }
+  return if tick != t then .tick else .none
+}
+
+// Validates the questions at [r]. They stand in the order in which they are decided, which only the world that decides
+// them drew. So all that can be asked is that those to one function stand together, the functions in their order, and
+// that none is asked twice by the same row.
+positional fn questions(p: &Plans.Plan, r: &Readers.Reader) -> Refusals.Why {
+  let count = Readers.half(r = &r)
+  if count == 0 { return .none }
+  let asked = stack(BitSets.Set(greatest(u16)))      // A function has at most as many rows as a u16 counts.
+  var last: u32 = 0
+  for i in 0..count {
+    let index = r.half()
+    let asker = r.word()
+    r.skip(16)
+    let question = r.long_text()
+    if r.cut { return .input_cut }
+    let answer = &p.answers[index] else { return .absent }
+    if asker >= answer.askers { return .absent }
+    if index < last { return .command_order }
+    if index > last {
+      let before = &p.answers[last] else { return .absent }
+      asked.remove_range(at = 0, count = before.askers)
+      last = index
+    }
+    if not asked.add(asker) { return .command_order }
+    let why = p.takes_question(i = index, question = question)
+    if why != .none { return why }
+  }
+  return .none
+}
+
+/// Validates that [input] is a well-formed TickInput for tick [t] with no trailing bytes.
+export fn check(input: [u8], t: u64, p: &Plans.Plan) -> Refusals.Why {
+  let r = stack(Readers.Reader)
+  r.open(input)
+  let why = read(r = &r, t = t, p = &p, alone = false)
+  return if why == .none and length(r.rest) != 0 then .input_rest else why
+}
+
+// Zero-fills every seat region in [arena] according to [p], and takes away the answers that the last tick saw
+// (`spec/input.md` §5).
+fn neutral(p: &Plans.Plan, arena: &[u8]) {
+  for seat in p.seats {
+    let place = arena[seat.offset..seat.offset + seat.layout.bytes] else { return }
+    Views.clear(of = place)
+  }
+  p.unanswer(arena)
+}
+
+// Opens [r] at the lists of a validated [input].
+fn open_lists(r: &Readers.Reader, input: [u8]) {
+  r.open(input)
+  r.skip(8)
+  if r.byte() == Identities.tick_switches { r.skip(32) }
+}
+
+/// Applies a validated [input] to [arena] (`spec/input.md` §5), except its questions: seats players, zero-fills seats
+/// without commands, binds routed ports, stores samples and answers, and gives new askers their rows. A port without a
+/// sample keeps its last one.
+export fn apply(input: [u8], p: &Plans.Plan, arena: &[u8]) {
+  neutral(p = &p, arena = arena)
+  let r = stack(Readers.Reader)
+  open_lists(r = &r, input = input)
+  for i in 0..Readers.half(r = &r) {
+    let index = r.half()
+    let world = r.take(32)
+    if index >= length(p.ports) {
+      let past = wrap(u64(index) - length(p.ports))
+      if past >= length(p.asks) {
+        let data = &p.data[wrap(past - length(p.asks))] else { return }
+        let own = arena[data.offset..data.offset + 32] else { return }
+        Views.copy(to = own, from = world) else { return }
+        continue
+      }
+      // Open questions stay, and the world that the port is bound to now decides them.
+      let ask = &p.asks[past] else { return }
+      let held = arena[ask.offset..ask.offset + 32] else { return }
+      Views.copy(to = held, from = world) else { return }
+      continue
+    }
+    let port = &p.ports[index] else { return }
+    let held = arena[port.offset..port.offset + 32] else { return }
+    if held == world { continue }
+    // Clear the record too, because it came from the world that the port was bound to.
+    p.forget(i = index, state = arena)
+    Views.copy(to = held, from = world) else { return }
+  }
+  for i in 0..Readers.half(r = &r) {
+    let seat = &p.seats[r.half()] else { return }
+    let place = r.word()
+    seat.seat_player(state = arena, place = place, mark = r.long())
+  }
+  for i in 0..Readers.half(r = &r) {
+    let seat = &p.seats[r.half()] else { return }
+    let place = arena[seat.offset..] else { return }
+    Views.copy(to = place, from = r.string()) else { return }
+  }
+  for i in 0..Readers.half(r = &r) {
+    let number = r.half()
+    let port = &p.ports[number] else { return }
+    let tick = arena[port.offset + 32..] else { return }
+    if length(tick) < 8 { return }
+    store(u64, tick, r.long())
+    // [check] has held the record against the port's layout ([Plans.takes]), as [Plans.receive] asks.
+    let why = p.receive(i = number, record = r.long_text(), state = arena)
+    if why != .none { return }
+  }
+  for i in 0..Readers.half(r = &r) {
+    let answer = &p.answers[r.half()] else { return }
+    let asker = r.word()
+    let id = r.take(32)
+    let world = id[0..32] else { return }
+    let place = r.word()
+    answer.join(state = arena, asker = asker, world = world, place = place)
+  }
+  Identities.skip_lists(r = &r, from = Identities.questions_at, to = Identities.questions_at + 1)
+  for i in 0..Readers.half(r = &r) {
+    let ask = &p.asks[r.half()] else { return }
+    let index = r.word()
+    let number = r.long()
+    let answer = r.long_text()
+    let record = arena[ask.place_of(index)..] else { return }
+    if length(record) < Plans.ask_head { return }
+    if record[Plans.waits_at] == 0 or load(u64, record) != number { continue }
+    record[Plans.waits_at] = 0
+    store(u64, record[Plans.answered_at..], number)
+    let place = record[ask.answer_at..] else { return }
+    Views.copy(to = place, from = answer) else { return }
+  }
+}
+
+example {
+  let plan = stack(Plans.Plan)
+  plan.seats = stack([Plans.Seat; 1])
+  let seat = &plan.seats[0] else { return false }
+  seat.players = 0
+  seat.places = 3
+  seat.offset = 24
+  seat.layout.bytes = 3
+  let arena = stack([u8; 28])
+  arena[27] = 81
+  apply(input = busy_tick[0..length(busy_tick) - 2], p = &plan, arena = arena)
+  seat.player_at(state = arena, place = 2) == 257
+  arena[24..27] == stack([5u8, 6, 7])
+  // The next tick keeps the player, but clears the command and leaves the next byte alone.
+  apply(input = quiet_tick[0..length(quiet_tick) - 2], p = &plan, arena = arena)
+  seat.player_at(state = arena, place = 2) == 257
+  arena[24..28] == stack([0u8, 0, 0, 81])
+}
+
+/// Runs the functions that the questions of a validated [input] ask for, one after another in their order
+/// (`spec/input.md` §5). [scratch] holds one question at a time.
+export fn decide(input: [u8], p: &Plans.Plan, arena: &[u8], scratch: &[u8]) {
+  if length(p.answers) == 0 { return }
+  let r = stack(Readers.Reader)
+  open_lists(r = &r, input = input)
+  Identities.skip_lists(r = &r, from = 0, to = Identities.questions_at)
+  for i in 0..Readers.half(r = &r) {
+    let answer = r.half()
+    let asker = r.word()
+    let number = r.long()
+    let brings = r.long()
+    let question = r.long_text()
+    p.answer(
+      i = answer,
+      asker = asker,
+      number = number,
+      brings = brings,
+      question = question,
+      scratch = scratch,
+      state = arena,
+    )
+  }
+}
+
+// Replays, checked and taken apart (`spec/input.md` §2).
+
+/// Validates the head of the replay [tape], world identity [world], the number and the flags of every record, and all
+/// of those after tick [after] and before tick [until] against [p], which plays them. The lists of other ticks belong
+/// to the plans of other switches.
+export fn replayed(tape: [u8], world: [u8; 32], p: &Plans.Plan, after: u64, until: u64) -> Refusals.Why {
+  if not Identities.is_replay(bytes = tape) { return .input_cut }
+  if not Identities.is_replay_of(bytes = tape, id = world) { return .replay }
+  let ticks = tape[first..] else { return .input_cut }
+  let r = stack(Readers.Reader)
+  r.open(ticks)
+  var t: u64 = 0
+  while length(r.rest) > 0 bound greatest(u32) {
+    t += 1
+    let own = stack(r)
+    let found = Identities.next_tick(r = &r, t = t, to = &stack(Identities.Tick))
+    if found != .none { return misplaced(found) }
+    if t <= after or t >= until { continue }
+    let why = read(r = &own, t = t, p = &p, alone = true)
+    if why != .none { return why }
+  }
+  return .none
+}
+
+/// What [next_data] has come to in a replay, and the [digest] of what it found last.
+export struct DataWalk { ticks: Readers.Reader routes: Readers.Reader left: u32 t: u64 digest: [u8] }
+
+/// Finds the next data that a tick of a replay after tick [after] and before tick [until], all of which [p] plays,
+/// gives its world. Begins with [w.ticks] at the first tick. Returns its number in the plan, or none after the last
+/// one.
+export fn next_data(w: &DataWalk, p: &Plans.Plan, after: u64, until: u64) -> u32? {
+  let before = length(p.ports) + length(p.asks)
+  let all = length(p.data)
+  for _ in 0..4294967295 {
+    while w.left != 0 bound greatest(u16) {
+      sat(w.left -= 1)
+      let index = w.routes.half()
+      w.digest = w.routes.take(32)
+      if let i = index - before { if i < all and not Views.is_zero(of = w.digest) { return i } }
+    }
+    if length(w.ticks.rest) == 0 { return none }
+    let one = stack(Identities.Tick)
+    wrap(w.t += 1)
+    if Identities.next_tick(r = &w.ticks, t = w.t, to = &one) != .none { return none }
+    if w.t <= after { continue }
+    if w.t >= until { return none }
+    w.routes.open(one.lists)
+    w.left = Readers.half(r = &w.routes)
+  }
+  return none
+}
+
+positional fn misplaced(found: Identities.Misplaced) -> Refusals.Why {
+  return match found {
+    none { .none }
+    cut { .input_cut }
+    number { .tick }
+    flags, late { .flags }
+    switches { .not_recorded }
+  }
+}
+
+/// Returns the lists of the tick record starting at [tape], which has no switch: all of the record after its [head].
+export fn lists(tape: [u8]) -> [u8] {
+  let all = tape[head..] else { return "" }
+  let r = stack(Readers.Reader)
+  r.open(all)
+  Identities.skip_lists(r = &r, from = 0, to = Identities.tick_lists)
+  return all[0..wrap(length(all) - length(r.rest))] else ""
+}
+
+// The lists of a tick without any are their seven counts. Behind a command stands the next tick.
+const tick_bytes: u64 = head + 2 * Identities.tick_lists
+const quiet_tick: [u8] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0]
+const busy_tick: [u8] = [
+  7, 0, 0, 0, 0, 0, 0, 0, 0,  // The tick and its flags.
+  0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0,  // A player at place 2.
+  1, 0, 0, 0, 3, 0, 5, 6, 7,  // A command of three bytes.
+  0, 0, 0, 0, 0, 0, 0, 0, 8, 0
+]
+
+example {
+  length(lists(tape = quiet_tick)) == 14
+  length(lists(tape = busy_tick)) == length(busy_tick) - head - 2
+}
+
+// The numbers and flags of all ticks count, also of those that a checkpoint has behind it, and of those behind a switch,
+// whose lists nobody can read yet.
+property(which: u64 in 0..2, numbers: bool, tick: u64, flags: u8, after: u64 in 0..=2, until: u64 in 1..=3) {
+  let tape = stack([u8; first + 2 * tick_bytes])
+  Views.copy(to = tape, from = "puck.replay.v1\0")
+  for k in 0..2 { store(u64, tape[first + k * tick_bytes..], k + 1) }
+  let changed = &tape[first + which * tick_bytes..][0..tick_bytes]
+  if numbers { store(u64, changed, tick) } else { changed[flags_at] = flags }
+  let found = judged(tape = tape, after = after, until = until)
+  found == (if numbers then (if tick == which + 1 then .none else .tick)
+          else if flags == 0 or (flags == Identities.tick_failed and which == 1) then .none
+          else if flags & ~Identities.tick_failed == Identities.tick_switches then .not_recorded
+          else .flags)
+}
+
+// Has a plan without seats and ports judge the replay [tape] of the world whose identity is all zeros.
+fn judged(tape: [u8], after: u64, until: u64) -> Refusals.Why {
+  let id = stack([u8; 32])
+  Identities.world_id(of = &stack(Identities.Identity), out = id)
+  return replayed(tape = tape, world = id, p = &stack(Plans.Plan), after = after, until = until)
+}
+
+// Three questions to two functions with many rows. They are taken if the functions come in their order and no row asks
+// one of them twice.
+const tried_rows: [u32; 2] = [greatest(u16), 100]
+property(functions: [u8; 3], rows: [u32; 3], numbers: [u64; 3], near: bool) {
+  let input = stack([u8; tick_bytes + 3 * 26])
+  input[0] = 1
+  input[head + 2 * Identities.questions_at] = 3
+  let function = stack([u32; 3])
+  let row = stack([u32; 3])
+  for k in 0..3 {
+    function[k] = functions[k] & 1
+    row[k] = rows[k] % (if near then 3 else max(tried_rows[function[k]], 1))
+    let to = &input[head + 2 * Identities.questions_at + 2 + k * 26..][0..14]
+    store(u16, to, wrap(function[k]))
+    store(u32, to[2..], row[k])
+    store(u64, to[6..], numbers[k])
+  }
+  var fits = function[0] <= function[1] and function[1] <= function[2]
+  for k in 0..3 { for i in 0..k { fits = fits and (function[i] != function[k] or row[i] != row[k]) } }
+  asked_of(input = input, second = tried_rows[1]) == (if fits then .none else .command_order)
+  function[2] == 0 or asked_of(input = input, second = 0) != .none
+}
+
+// Has a plan with two functions, the first one with [tried_rows] and the other with [second] rows, judge the input of tick 1.
+fn asked_of(input: [u8], second: u32 in 0..=greatest(u16)) -> Refusals.Why {
+  let p = stack(Plans.Plan)
+  let answers = stack([Plans.Answer; 2])
+  answers[0].askers = tried_rows[0]
+  answers[1].askers = second
+  p.answers = answers
+  return check(input = input, t = 1, p = &p)
+}
+
+// Two ticks that each route a port, the first of two data and a number that a plan does not have. The walk finds the data
+// alone, only in the ticks that it was asked for, and passes over a digest of zeros.
+property(byte: u8, after: u64 in 0..=2, until: u64 in 0..=4) {
+  let ticks = stack([u8; 2 * (tick_bytes + 3 * 34)])
+  for k in 0..2 {
+    let one = &ticks[k * (tick_bytes + 3 * 34)..]
+    store(u64, one, k + 1)
+    one[head] = 3
+    let routes = &one[head + 2..][0..3 * 34]
+    for i in 0..3 {
+      routes[i * 34] = if i == 2 then 3 else wrap(i)
+      routes[i * 34 + 33] = if i == 1 then byte else 1
+    }
+  }
+  let p = stack(Plans.Plan)
+  p.ports = stack([Plans.Port; 1])
+  p.data = stack([Plans.Data; 2])
+  let w = stack(DataWalk)
+  w.ticks.open(ticks)
+  var found: u32 = 0
+  for _ in 0..3 {
+    let i = next_data(w = &w, p = &p, after = after, until = until) else { break }
+    i == 0 and (w.digest[31] else 0) == byte
+    found += 1
+  }
+  found == (if byte == 0 then 0 else count(for t in 1u64..=2 where t > after and t < until))
+}

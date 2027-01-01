@@ -1,0 +1,181 @@
+/// Value-preserving rewrites for scalar Puck operators throughout a program. For example, `x * 8` can become `x << 3`
+/// and `x - x` can become zero. Rewrites specific to one function belong in its `identity` blocks.
+module OperatorRules
+
+// See “Rules of the operators” in `spec/lang.md` for the syntax. The compiler's `whole/ruling.puck` requires
+// a proof for every allowed choice of types. A rule that matches no type or lacks a proof fails with `X012`.
+
+/// Compiler rewrite rules in match order, first to last. `x`, `y` and `n` match values, `s` matches a Boolean, and `a`
+/// through `d` match constants. A `when` condition restricts where the replacement applies. For example, `once`
+/// requires that no other expression uses an intermediate result of the match.
+export rules table(x, y, n, s, a: const, b: const, c: const, d: const) {
+  x + 0 => x when exact(x)
+  x - 0 => x when exact(x)
+  x * 0 => 0 when exact(x)
+  x * a => x when a == one(x) and exact(x)
+  x / a => x when a == one(x) and exact(x)
+  x | 0 => x
+  x ^ 0 => x
+  x << 0 => x
+  x >> 0 => x
+  // Reduce rotation counts modulo the word width and express right rotations as complementary left rotations.
+  rotl(x, a) => x when a % bits(x) == 0
+  rotr(x, a) => x when a % bits(x) == 0
+  rotr(x, a) => rotl(x, bits(x) - a % bits(x)) when a % bits(x) != 0
+  rotl(x, a) => rotl(x, a % bits(x)) when a % bits(x) >= 0 and a % bits(x) < a
+  rotl(rotl(x, a), b) => rotl(x, (a + b) % bits(x))
+  // Complementary unsigned shifts occupy disjoint bits, so OR and XOR agree. Only 32- and 64-bit words
+  // have a single rotate instruction here.
+  (x << a) | (x >> b) => rotl(x, a) when a + b == bits(x) and (bits(x) == 32 or bits(x) == 64) and unsigned(x)
+  (x << a) ^ (x >> b) => rotl(x, a) when a + b == bits(x) and (bits(x) == 32 or bits(x) == 64) and unsigned(x)
+  // Repeated operands.
+  x - x => 0
+  x ^ x => 0
+  x & x => x
+  x | x => x
+  min(x, x) => x when exact(x)
+  max(x, x) => x when exact(x)
+  // Cancel a shared term.
+  (x + y) - x => y
+  (x - y) + y => x
+  x - (x - y) => y
+  ~~x => x
+  if s then x else x => x when any(x)
+  // When the equality holds, either operand gives the same value.
+  if x == y then x else y => y when exact(x)
+  if x == y then y else x => x when exact(x)
+  if x == a then a else x => x when exact(x)
+  0 - x => -x when fits and not unsigned(x)
+  // Subtracting x from a low mask a flips the masked bits without borrowing when 0 <= x <= a.
+  // For unsigned subtraction, `fits` already proves that range.
+  a - x => x ^ a when power(a + 1) and fits and unsigned(x)
+  a - x => x ^ a when power(a + 1) and low(x) >= 0 and high(x) <= a
+  x + a + b => x + (a + b) when once
+  x - a - b => x - (a + b) when once
+  x + a - b => x + (a - b) when once
+  x + a - b => x - (b - a) when once
+  x - a + b => x - (a - b) when once
+  x - a + b => x + (b - a) when once
+  x & a => x when a == -1
+  x & a => x when low(x) >= 0 and (fill(high(x)) & ~a) == 0
+  x & a & b => x & (a & b)
+  x | a | b => x | (a | b)
+  x ^ a ^ b => x ^ (a ^ b)
+  x - (x & a) => x & (top(x) - a) when unsigned(x) and a < 1 << 31
+  x - (x & a) => x & ~a when not unsigned(x)
+  x >> a >> b => x >> (a + b) when a + b < bits(x)
+  x >> a >> b => 0 when a + b >= bits(x) and unsigned(x)
+  (x << a) >> a => x when fits
+  (x << a) >> b => x << (a - b) when once and fits and a > b
+  (x << a) >> b => x >> (b - a) when once and fits and a < b
+  x - ((x >> a) << a) => x & ((1 << a) - 1) when a < 127
+  (x >> a) << a => x & (top(x) - ((1 << a) - 1)) when once and unsigned(x) and a < 31
+  (x >> a) << a => x & -(1 << a) when once and not unsigned(x) and a < 31
+  raw(fixed64(n)) >> a => i64(n) << (16 - a) when a >= 1 and a <= 16 and bits(n) <= 32
+  x * a => x << log(a) when power(a)
+  x / a => x >> log(a) when power(a) and unsigned(x)
+  x / a => x >> log(a) when power(a) and low(x) >= 0 and bits(x) <= 64
+  x % a => x % -a when a < 0
+  x % a => x & (a - 1) when power(a) and unsigned(x)
+  x % a => x & (a - 1) when power(a) and low(x) >= 0 and bits(x) <= 64
+  // For a nonnegative dividend below twice a positive divisor, at most one subtraction is needed.
+  // Exclude that case from this rule to avoid introducing a multiplication.
+  x % a => x - x / a * a when a != 0 and bits(x) <= 64 and (low(x) < 0 or high(x) >= 2 * a)
+  x % a == 0 => (x & (a - 1)) == 0 when once and power(a)
+  x % a != 0 => (x & (a - 1)) != 0 when once and power(a)
+  x % a == 0 => x - x / a * a == 0 when once and a != 0 and bits(x) <= 64
+  x % a != 0 => x - x / a * a != 0 when once and a != 0 and bits(x) <= 64
+  x - ((x / a) << b) == 0 => (x & (a - 1)) == 0 when once and a == 1 << b
+  x - ((x / a) << b) != 0 => (x & (a - 1)) != 0 when once and a == 1 << b
+  // Multiply by the modular inverse of the odd part of a, then rotate right by the number of trailing zeros
+  // of a. Exactly the multiples map to the initial interval (Warren, Hacker's Delight, 10-17). For signed
+  // inputs the multiples straddle zero, so an offset moves the start of the interval to zero.
+  x - x / a * a == 0 => rotr(wrap(word(x) * inverse(a / (a & -a))), log(a & -a)) <= top(word(x)) / a when once
+      and a > 1
+      and unsigned(x)
+      and bits(x) <= 64
+  x - x / a * a != 0 => rotr(wrap(word(x) * inverse(a / (a & -a))), log(a & -a)) > top(word(x)) / a when once
+      and a > 1
+      and unsigned(x)
+      and bits(x) <= 64
+  x - x / a * a == 0
+      => rotr(wrap(word(x) * inverse(a / (a & -a)) + top(word(x)) / 2 / a * (a & -a)), log(a & -a)) <= top(word(x))
+              / 2
+              / a
+              * 2 when once and a > 1 and not power(a) and not unsigned(x) and bits(x) <= 64
+  x - x / a * a != 0
+      => rotr(wrap(word(x) * inverse(a / (a & -a)) + top(word(x)) / 2 / a * (a & -a)), log(a & -a)) > top(word(x))
+              / 2
+              / a
+              * 2 when once and a > 1 and not power(a) and not unsigned(x) and bits(x) <= 64
+  // The compiler supplies inferred bounds to the rule matcher for nonconstant operands up to 64 bits wide.
+  min(x, y) => x when high(x) <= low(y) and bits(x) <= 64
+  max(x, y) => x when low(x) >= high(y) and bits(x) <= 64
+  max(x, y) - min(x, y) => if x > y then wrap(x - y) else wrap(y - x) when once
+  clamp(x, a, b) => min(x, b) when a <= low(x)
+  clamp(x, a, b) => max(x, a) when b >= high(x) and a <= b
+  clamp(clamp(x, a, b), c, d) => clamp(x, max(a, c), min(b, d)) when max(a, c) <= min(b, d) and exact(x)
+  x < y => true when high(x) < low(y)
+  x < y => false when low(x) >= high(y)
+  x <= y => true when high(x) <= low(y)
+  x <= y => false when low(x) > high(y)
+  x == y => false when high(x) < low(y)
+  x != y => true when high(x) < low(y)
+  x == 0 => false when nonzero(x)
+  x != 0 => true when nonzero(x)
+  // Compare the operands directly when their difference is compared with zero. Move constant offsets to
+  // the other side of a comparison. Here `x < b` with constant b is already `x <= b - 1`.
+  x - y == 0 => x == y when once
+  x - y != 0 => x != y when once
+  x + a == b => x == b - a when once
+  x + a != b => x != b - a when once
+  x - a == b => x == b + a when once
+  x - a != b => x != b + a when once
+  a - x == b => x == a - b when once
+  a - x != b => x != a - b when once
+  x + a <= b => x <= b - a when once and fits
+  b <= x + a => b - a <= x when once and fits
+  x - a <= b => x <= b + a when once and fits
+  b <= x - a => b + a <= x when once and fits
+  (x >> a) & b == 0 => x & (b << a) == 0 when once and b >= 0 and b << a < 1 << 31
+  (x >> a) & b != 0 => x & (b << a) != 0 when once and b >= 0 and b << a < 1 << 31
+  not x <= y => x > y when once
+  not x < y => x >= y when once
+  not x == y => x != y when once
+  ~x & ~y => ~(x | y) when once
+  ~x | ~y => ~(x & y) when once
+  x <= a and y <= a => (x | y) <= a when once and unsigned(x) and unsigned(y) and power(a + 1) and bits(x) == bits(y)
+  a <= x or a <= y => a <= (x | y) when once and unsigned(x) and unsigned(y) and power(a) and bits(x) == bits(y)
+  x == 0 and y == 0 => (word(x) | word(y)) == 0 when once
+      and bits(x) >= 32
+      and bits(x) <= 64
+      and bits(x) == bits(y)
+      and exact(x)
+  x != 0 or y != 0 => (word(x) | word(y)) != 0 when once
+      and bits(x) >= 32
+      and bits(x) <= 64
+      and bits(x) == bits(y)
+      and exact(x)
+  x <= a or y <= a => (i64(x) | i64(y)) <= a when once and a == -1 and bits(x) == 64 and bits(y) == 64 and exact(x)
+  x >= 0 and y >= 0 => (i64(x) | i64(y)) >= 0 when once
+      and not unsigned(x)
+      and not unsigned(y)
+      and bits(x) == 64
+      and bits(y) == 64
+      and exact(x)
+  a <= x and x <= b => wrap(u64(x) - a) <= b - a when a < b and top(x) > 1 and bits(x) <= 64 and exact(x)
+  x <= a or b <= x => wrap(u64(x) - (a + 1)) > b - a - 2 when a + 1 < b and bits(x) <= 64 and exact(x)
+  // Recognize `abs(x)`, and translate a symmetric interval to start at zero so one unsigned comparison tests it.
+  if x <= a then 0 - x else x => abs(x) when a == -1 and fits and not unsigned(x)
+  if x <= a then 0 - x else x => abs(x) when a == -1 and low(x) >= -top(x) and not unsigned(x)
+  abs(x) <= a => wrap(word(x) + a) <= 2 * a when once and a >= 0 and bits(x) <= 64
+  a <= abs(x) => wrap(word(x) + (a - 1)) > 2 * a - 2 when once and a > 0 and bits(x) <= 64
+  if true then x else y => x when any(x)
+  if false then x else y => y when any(x)
+  if s then true else false => s
+  if s then false else true => not s
+  (if s then a else b) == c => s when a == c and b != c and exact(a)
+  (if s then a else b) == c => not s when a != c and b == c and exact(a)
+  (if s then a else b) != c => s when a != c and b == c and exact(a)
+  (if s then a else b) != c => not s when a == c and b != c and exact(a)
+}

@@ -1,0 +1,532 @@
+/// `fuzz`: programs that chance makes, each with the answer that it has to give, to try a compiler with. See the
+/// [README](README.md).
+///
+///     fuzz <kind> [--seed <s>] [--count <n> | --only <k>] [--puckc <path> [--platform web] [--passes] [--scribble]] [--out <dir>] [--shrink [--tries <n>]]
+raw module Fuzz takes Arenas, Bytes, Children, Console, Disk, Environment, Memory, Pages, Processes, Program, Services, Startup, Streams, Threads, Verdicts
+import Arenas
+import BeliefPrograms
+import Binomial
+import ChoicePrograms
+import ClosingPrograms
+import Console
+import Decisions
+import EdgePrograms
+import Environment
+import FieldPrograms
+import FileSystem
+import FloatPrograms
+import Lists
+import MachinePrograms
+import NumberPrograms
+import OrderPrograms
+import Paths
+import Program
+import RowPrograms
+import SharedPrograms
+import Smaller
+import StepPrograms
+import Supplies
+import SystemErrors
+import Texts
+import Verdicts
+import WholePrograms
+import Xxh128
+
+entry(start: ptr) -> u32 { return Program.run(work = address(command), start = start, stack = 1 << 28) }
+
+const usage: [u8] = """
+fuzz <kind> [--seed <s>] [--count <n> | --only <k>] [--puckc <path> [--platform web] [--passes] [--scribble]] [--out <dir>] [--shrink [--tries <n>]]
+
+Draws <n> programs of <kind> from the seed <s> and writes them under <dir>/<kind>-<s> (out/fuzz). The same seed
+gives the same bytes on each system. With --puckc that compiler checks them, and what it gets wrong is told. With --platform web
+it runs them as WebAssembly too, and with --passes and --scribble as `check` does it. --only draws the program <k> alone, and --shrink then makes it as small as it can while
+the compiler fails in the same way.
+
+structs   Whole structs of many shapes: copied, changed, swapped, chosen, lent, in rows, optional and in enums.
+blocks    Large structs through functions of this and another module that leave the type open.
+turns     Large structs that loops carry from turn to turn, with swaps, branches and calls.
+machines  Interpreters of small machines: a `match` with many arms in a loop, flags and unknown shifts.
+bitops    Single bits, masks and fields of numbers of 8 to 256 bits, and conditions on them.
+pressed   Many shifts of wide numbers in loops, so that registers are short.
+checked   Sums, differences and products of 8 to 128 bits that may not fit their type.
+widecmp   Comparisons of wide numbers with each other and with constants.
+edges     Questions at the ends of the ranges that numbers have, one behind the other, in branches and loops.
+choices   A `match` or an `if` inside sums and products, with one `else` around it all.
+steps     Formulas of `fixed64` and `unit64`, between two steps and at the ends.
+rows      Loops and functions of the library over views in larger buffers: search, count, copy and move.
+shared    Two names for one struct, one part of it or one place of a view, across branches, loops and calls.
+fields    Loops that do one thing to all fields of a struct, or to all but one, over rows that may overlap.
+orders    Loops whose turns store several things one after the other and read what they have stored.
+closing   Loops with one count up and one down that begin anywhere in their type.
+floats    Comparisons of floating-point numbers and their vectors, joined with others, and what they choose between.
+beliefs   What the checker believes of lanes, structs, defaults, enums and counts. One in four breaks a limit.
+"""
+
+enum Kind: u8 {
+  structs = 0 blocks = 1 bitops = 2 pressed = 3 widecmp = 4 turns = 5 machines = 6 checked = 7 edges = 8 rows = 9
+  choices = 10
+  steps = 11
+  shared = 12
+  fields = 13
+  orders = 14
+  closing = 15
+  floats = 16
+  beliefs = 17
+}
+struct Named { kind: Kind name: [u8] front: [u8] }
+const kinds: [Named] = [
+  Named(kind = .structs, name = "structs", front = "s"),
+  Named(kind = .blocks, name = "blocks", front = "b"),
+  Named(kind = .turns, name = "turns", front = "t"),
+  Named(kind = .machines, name = "machines", front = "m"),
+  Named(kind = .checked, name = "checked", front = "c"),
+  Named(kind = .bitops, name = "bitops", front = "n"),
+  Named(kind = .pressed, name = "pressed", front = "p"),
+  Named(kind = .widecmp, name = "widecmp", front = "w"),
+  Named(kind = .edges, name = "edges", front = "e"),
+  Named(kind = .rows, name = "rows", front = "r"),
+  Named(kind = .choices, name = "choices", front = "h"),
+  Named(kind = .steps, name = "steps", front = "f"),
+  Named(kind = .shared, name = "shared", front = "a"),
+  Named(kind = .fields, name = "fields", front = "g"),
+  Named(kind = .orders, name = "orders", front = "o"),
+  Named(kind = .closing, name = "closing", front = "l"),
+  Named(kind = .floats, name = "floats", front = "v"),
+  Named(kind = .beliefs, name = "beliefs", front = "k")
+]
+
+struct Wish {
+  kind: Named
+  seed: u64
+  count: u32
+  only: u32        // The program to draw alone, or [nowhere].
+  puckc: [u8]
+  words: Lists.List([u8])    // What its `check` gets in front of the path.
+  out: [u8]
+  shrinks: bool
+  tries: u32
+  why: SystemErrors.Failure  // Why the system refused what failed last.
+}
+
+const nowhere: u32 = greatest(u32)
+
+fn command(start: ptr) -> u32 {
+  let m = stack(Program.Program)
+  let wish = stack(Wish)
+  if not m.open(start, &wish.why) { return m.end(2) }
+  if not understood(&m, &wish) {
+    Console.write_error(usage)
+    return m.end(2)
+  }
+  let code = done(&m, &wish)
+  if m.system.lacks != 0 {
+    Console.write_error("fuzz: the system had no memory for something, so nothing of this counts\n")
+    return m.end(2)
+  }
+  return m.end(code)
+}
+
+// Reads the arguments. Returns `false` if one says nothing that this program knows.
+positional fn understood(m: &Program.Program, wish: &Wish) -> bool {
+  let given = stack(Lists.List(Environment.Argument))
+  if not m.environment.arguments(&m.room, &given, &wish.why) { return false }
+  let all = given.used()
+  let kind = (all[0] else Environment.Argument()).text
+  wish.kind = first(for it in kinds where it.name == kind) else { return false }
+  wish.seed = 1
+  wish.count = 100
+  wish.only = nowhere
+  wish.puckc = ""
+  wish.tries = 3000
+  var out: [u8] = "out/fuzz"
+  var at: u64 = 1
+  while at < length(all) bound 1024 {
+    let word = all[at].text
+    at += 1
+    if word == "--shrink" {
+      wish.shrinks = true
+      continue
+    }
+    if word == "--platform" {
+      if (all[at] else Environment.Argument()).text != "web" { return false }
+      at += 1
+      m.room.push(&wish.words, word)
+      m.room.push(&wish.words, "web")
+      continue
+    }
+    if word == "--passes" or word == "--scribble" {
+      m.room.push(&wish.words, word)
+      continue
+    }
+    let next = (all[at] else Environment.Argument()).text
+    at += 1
+    if next == "" { return false }
+    if word == "--puckc" {
+      wish.puckc = m.environment.whole_path(next, &m.room, &wish.why) else { return false }
+    } else if word == "--out" {
+      out = next
+    } else {
+      let number = Texts.parse_u64(text = next) else { return false }
+      if word == "--seed" {
+        wish.seed = number
+      } else {
+        let few = u32(number) else { return false }
+        if word == "--count" and few <= 100000 {
+          wish.count = few
+        } else if word == "--only" and few < nowhere {
+          wish.only = few
+        } else if word == "--tries" {
+          wish.tries = few
+        } else {
+          return false
+        }
+      }
+    }
+  }
+  if wish.shrinks and (wish.only == nowhere or wish.puckc == "") { return false }
+  wish.out = m.room.joined([out, "/", kind, "-", m.room.decimal(wish.seed)])
+  return true
+}
+
+// One program and the memory that it is made in.
+struct Desk {
+  arena: Arenas.Arena
+  room: Supplies.Supply
+  drawn: Decisions.Decisions
+  whole: WholePrograms.Program
+  numbers: NumberPrograms.Program
+  machine: MachinePrograms.Program
+  edge: EdgePrograms.Program
+  row: RowPrograms.Program
+  share: SharedPrograms.Program
+  field: FieldPrograms.Program
+  order: OrderPrograms.Program
+  close: ClosingPrograms.Program
+  float: FloatPrograms.Program
+  belief: BeliefPrograms.Program
+  choice: ChoicePrograms.Program
+  step: StepPrograms.Program
+}
+
+// Draws the program that the decisions of [desk] say, and returns its text. The program takes them along and gives them
+// back.
+positional fn draw(desk: &Desk, kind: Kind) -> [u8] {
+  if kind == .structs or kind == .blocks or kind == .turns {
+    desk.whole.drawn = desk.drawn
+    desk.whole.draw(desk.room, if kind == .blocks then .open else if kind == .turns then .turning else .closed)
+    desk.drawn = desk.whole.drawn
+    return desk.whole.sheet.used()
+  }
+  if kind == .machines {
+    desk.machine.drawn = desk.drawn
+    desk.machine.draw(desk.room)
+    desk.drawn = desk.machine.drawn
+    return desk.machine.sheet.used()
+  }
+  if kind == .edges {
+    desk.edge.drawn = desk.drawn
+    desk.edge.draw(desk.room)
+    desk.drawn = desk.edge.drawn
+    return desk.edge.sheet.used()
+  }
+  if kind == .steps {
+    desk.step.drawn = desk.drawn
+    desk.step.draw_all(desk.room)
+    desk.drawn = desk.step.drawn
+    return desk.step.sheet.used()
+  }
+  if kind == .choices {
+    desk.choice.drawn = desk.drawn
+    desk.choice.draw(desk.room)
+    desk.drawn = desk.choice.drawn
+    return desk.choice.sheet.used()
+  }
+  if kind == .shared {
+    desk.share.drawn = desk.drawn
+    desk.share.draw(desk.room)
+    desk.drawn = desk.share.drawn
+    return desk.share.sheet.used()
+  }
+  if kind == .fields {
+    desk.field.drawn = desk.drawn
+    desk.field.draw(desk.room)
+    desk.drawn = desk.field.drawn
+    return desk.field.sheet.used()
+  }
+  if kind == .orders {
+    desk.order.drawn = desk.drawn
+    desk.order.draw(desk.room)
+    desk.drawn = desk.order.drawn
+    return desk.order.sheet.used()
+  }
+  if kind == .closing {
+    desk.close.drawn = desk.drawn
+    desk.close.draw(desk.room)
+    desk.drawn = desk.close.drawn
+    return desk.close.sheet.used()
+  }
+  if kind == .floats {
+    desk.float.drawn = desk.drawn
+    desk.float.draw(desk.room)
+    desk.drawn = desk.float.drawn
+    return desk.float.sheet.used()
+  }
+  if kind == .beliefs {
+    desk.belief.drawn = desk.drawn
+    desk.belief.draw(desk.room)
+    desk.drawn = desk.belief.drawn
+    return desk.belief.sheet.used()
+  }
+  if kind == .rows {
+    desk.row.drawn = desk.drawn
+    desk.row.draw(desk.room)
+    desk.drawn = desk.row.drawn
+    return desk.row.sheet.used()
+  }
+  desk.numbers.drawn = desk.drawn
+  desk.numbers.draw(
+    desk.room,
+    if kind == .bitops then .bits
+        else if kind == .pressed then .pressed
+        else if kind == .checked then .checked
+        else .compared,
+  )
+  desk.drawn = desk.numbers.drawn
+  return desk.numbers.sheet.used()
+}
+
+positional fn begin(desk: &Desk) {
+  desk.arena.reset(0)
+  desk.room.open(&desk.arena.source)
+}
+
+// The name of the program [k], without its end.
+positional fn name_of(m: &Program.Program, wish: &Wish, k: u32) -> [u8] {
+  return m.room.joined([wish.out, "/", wish.kind.front, m.room.decimal(k)])
+}
+
+positional fn unwritten(m: &Program.Program, wish: &Wish) -> u32 {
+  Console.write_error(m.room.joined(["fuzz: cannot write `", wish.why.path, "`: ", m.reason(&wish.why), "\n"]))
+  return 2
+}
+
+positional fn done(m: &Program.Program, wish: &Wish) -> u32 {
+  let desk = stack(Desk)
+  if not desk.arena.open(by = &m.system, first = 1 << 24) { return 2 }
+  let first = if wish.only == nowhere then 0 else wish.only
+  let end = if wish.only == nowhere then wish.count else sat(wish.only + 1)
+  if not clear(&m, &wish) { return 1 }
+  // The digest of the digests of all programs in their order: one number that tells whether two systems made the same.
+  let digests = stack(Lists.List(u8))
+  for k in first..end {
+    desk.begin()
+    desk.drawn.begin(desk.room, wish.seed, k)
+    let text = draw(&desk, wish.kind.kind)
+    let path = m.room.joined([name_of(&m, &wish, k), ".puck"])
+    if desk.room.short { return 2 }
+    // Any of them can be drawn again, so nobody waits for the disk.
+    if not FileSystem.write(path, text, .visible, FileSystem.How(), &wish.why) { return unwritten(&m, &wish) }
+    let one = stack([u8; Xxh128.digest_bytes])
+    Xxh128.hash(data = text, out = &one)
+    m.room.push_all(&digests, one)
+  }
+  let all = stack([u8; Xxh128.digest_bytes])
+  Xxh128.hash(data = digests.used(), out = &all)
+  Console.write_number(sat(end - first))
+  Console.write(" programs in ")
+  Console.write(wish.out)
+  Console.write(", digest ")
+  Console.write(m.room.hex(all))
+  Console.write("\n")
+  if wish.puckc == "" { return 0 }
+  if wish.shrinks { return shrunk(&m, &wish, &desk) }
+  return judged(&m, &wish, first, end)
+}
+
+// Makes the folder of the run, and takes away the programs of an earlier one, so that nobody takes them for those of this
+// one. Returns `false` once it said why it cannot.
+positional fn clear(m: &Program.Program, wish: &Wish) -> bool {
+  let all = stack(Lists.List(FileSystem.Entry))
+  var is_clear = FileSystem.create_folders(wish.out, .visible, &wish.why)
+      and FileSystem.list(wish.out, &m.room, &all, &wish.why)
+  for one in all.used() {
+    if one.kind != .file or not Texts.ends_with(text = one.path, end = ".puck") { continue }
+    is_clear = is_clear and FileSystem.remove(one.path, &wish.why)
+  }
+  if is_clear { return true }
+  let reason = m.reason(&wish.why)
+  Console.write_error(m.room.joined(["fuzz: cannot make `", wish.why.path, "` empty: ", reason, "\n"]))
+  return false
+}
+
+positional fn tell(path: [u8], verdict: &Verdicts.Verdict) {
+  Console.write(Paths.name_of(path))
+  Console.write(": ")
+  if Verdicts.is_whole(&verdict) {
+    Console.write(if verdict.line == "" then "the compiler says no reason" else verdict.line)
+  } else if verdict.code == Verdicts.broken {
+    Console.write(if verdict.line == "" then "the compiler did not come to its end" else verdict.line)
+  } else {
+    Console.write("the compiler ends with the code ")
+    Console.write_number(verdict.code)
+  }
+  Console.write("\n")
+}
+
+// Whether the drawn program [text] says that no compiler may take it.
+positional fn has_to_fail(text: [u8]) -> bool { return Texts.starts_with(text = text, front = BeliefPrograms.must) }
+
+// Whether [text] says of itself that the compiler may, or has to, refuse it with [word].
+positional fn is_foreseen(text: [u8], word: [u8]) -> bool {
+  if not has_to_fail(text) { return Verdicts.may_say(text, word) }
+  let rest = stack(Texts.Cursor(rest = text[length(BeliefPrograms.must)..] else ""))
+  let due = Texts.trimmed(rest.read_part('\n'))
+  return word != "" and word != "X004" and (due == "" or due == word)
+}
+
+// Tells of a program that the compiler took, though it breaks a limit.
+positional fn tell_taken(path: [u8]) {
+  Console.write(Paths.name_of(path))
+  Console.write(": the compiler takes it, though it has to be refused\n")
+}
+
+// Has the compiler check all programs, and tells which it gets wrong. One that ends it hides those behind it, so then
+// each is checked by itself.
+positional fn judged(m: &Program.Program, wish: &Wish, first: u32, end: u32) -> u32 {
+  let all = stack(Verdicts.Verdict)
+  let one = stack(Verdicts.Verdict)
+  let words = stack(Lists.List([u8]))
+  m.room.push_all(&words, wish.words.used())
+  m.room.push(&words, "--each")
+  let _ = Verdicts.check(&m, wish.puckc, words.used(), wish.out, &all)
+  let text = all.said
+  var wrong: u32 = 0
+  // A selected reproducer or a batch failure without a reproducible program cannot estimate a kind's rate.
+  var sample = wish.only == nowhere and first < end
+  if Verdicts.is_whole(&all) and text != "" {
+    let files = stack(Lists.List(Verdicts.Told))
+    Verdicts.told(&m, text, &files)
+    var refused: u32 = 0
+    for file in files.used() {
+      if is_foreseen(
+        FileSystem.read_whole(file.path, &m.room, stack(SystemErrors.Failure)) else "",
+        Verdicts.word_of(Verdicts.told_of(text, file.path)),
+      ) {
+        refused = sat(refused + 1)
+        continue
+      }
+      if Verdicts.check(&m, wish.puckc, wish.words.used(), file.path, &one) {
+        // The compiler stopped on it, which can be for want of memory where many run at a time.
+        sample = false
+        Console.write(Paths.name_of(file.path))
+        Console.write(": right alone, but not among the others: ")
+        Console.write(Verdicts.told_of(text, file.path))
+        Console.write("\n")
+      } else {
+        sample = sample and Verdicts.is_whole(&one)
+        tell(file.path, &one)
+      }
+      wrong = sat(wrong + 1)
+    }
+    if wrong == 0 and refused == 0 and not Verdicts.is_right(&all) {
+      Console.write(text)
+      sample = false
+      wrong = 1
+    }
+    if wish.kind.kind == .beliefs {
+      for k in first..end {
+        let path = m.room.joined([name_of(&m, &wish, k), ".puck"])
+        if not has_to_fail(FileSystem.read_whole(path, &m.room, stack(SystemErrors.Failure)) else "")
+            or Verdicts.told_of(text, path) != "" {
+          continue
+        }
+        tell_taken(path)
+        wrong = sat(wrong + 1)
+      }
+    }
+  } else {
+    Console.write("the compiler did not get through all programs, so each is checked by itself\n")
+    for k in first..end {
+      let path = m.room.joined([name_of(&m, &wish, k), ".puck"])
+      let is_right = Verdicts.check(&m, wish.puckc, wish.words.used(), path, &one)
+      sample = sample and Verdicts.is_whole(&one)
+      let source = FileSystem.read_whole(path, &m.room, stack(SystemErrors.Failure)) else ""
+      if is_right and has_to_fail(source) {
+        tell_taken(path)
+        wrong = sat(wrong + 1)
+        continue
+      }
+      if is_right or is_foreseen(source, one.word) { continue }
+      tell(path, &one)
+      wrong = sat(wrong + 1)
+    }
+  }
+  if sample and not m.room.short {
+    let trials = sat(end - first)
+    let rate = Binomial.interval(hits = wrong, trials = trials, confidence = Binomial.percent_95) else {
+      Console.write_error("fuzz: cannot compute the find rate\n")
+      return 2
+    }
+    Console.write(m.room.joined([
+      wish.kind.name,
+      " finds ",
+      m.room.decimal(wrong),
+      " in ",
+      m.room.decimal(trials),
+      " programs (95% interval per million independent draws, ",
+      m.room.decimal(rate.low),
+      " to ",
+      m.room.decimal(rate.high),
+      ")\n"
+    ]))
+  }
+  if wrong == 0 {
+    Console.write("all are right\n")
+    return 0
+  }
+  Console.write_number(wrong)
+  Console.write(" of them are not right\n")
+  return 1
+}
+
+// Makes the program that was drawn smaller, and writes it beside itself.
+positional fn shrunk(m: &Program.Program, wish: &Wish, desk: &Desk) -> u32 {
+  let whole = m.room.joined([name_of(&m, &wish, wish.only), ".puck"])
+  let small = m.room.joined([name_of(&m, &wish, wish.only), "-small.puck"])
+  let before = stack(Verdicts.Verdict)
+  let after = stack(Verdicts.Verdict)
+  if Verdicts.check(&m, wish.puckc, wish.words.used(), whole, &before) {
+    Console.write("the compiler gets it right, so there is nothing to make smaller\n")
+    return 1
+  }
+  tell(whole, &before)
+  let best = stack(Smaller.Best)
+  let from = length(FileSystem.read_whole(whole, &m.room, stack(SystemErrors.Failure)) else "")
+  best.begin(m.room, &desk.drawn, from)
+  best.run(&desk.drawn, wish.tries, () {
+    desk.begin()
+    desk.drawn.begin_again(desk.room, best.next.used())
+    let text = draw(&desk, wish.kind.kind)
+    let size = length(text)
+    let is_found = best.is_smaller(&desk.drawn, size)
+        and FileSystem.write(small, text, .visible, FileSystem.How(), &wish.why)
+        and not Verdicts.check(&m, wish.puckc, wish.words.used(), small, &after)
+        and Verdicts.is_same(&after, &before)
+    if is_found then size else 0
+  })
+  desk.begin()
+  desk.drawn.begin_again(desk.room, best.given.used())
+  let text = draw(&desk, wish.kind.kind)
+  if not FileSystem.write(small, text, .visible, FileSystem.How(), &wish.why) { return unwritten(&m, &wish) }
+  let _ = Verdicts.check(&m, wish.puckc, wish.words.used(), small, &after)
+  tell(small, &after)
+  Console.write_number(from)
+  Console.write(" bytes became ")
+  Console.write_number(length(text))
+  Console.write(" in ")
+  Console.write_number(best.tries)
+  Console.write(" tries: ")
+  Console.write(small)
+  Console.write("\n")
+  return 1
+}
