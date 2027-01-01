@@ -1,6 +1,0 @@
-module Lift
-state {
-  height: fixed64 = 0
-  // says F001
-  offset: fixed64 = 0.1 from height
-}

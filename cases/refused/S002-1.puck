@@ -1,5 +1,0 @@
-// edits mend it
-module Lift
-state {
-  // says S002 suggestion
-  ) on: bool = false

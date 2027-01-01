@@ -1,7 +1,0 @@
-module Wrong
-import Maps
-fn none_yet() -> u32 {
-  // says T040 "needs 2 types"
-  let prices = stack(Maps.Map)
-  return prices.index.count
-}

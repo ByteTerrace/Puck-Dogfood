@@ -1,8 +1,0 @@
-// Fixed-point numbers of another type.
-module Mixed
-// says T001 "`fixed32` cannot be compared with `fixed64`"
-fn f(a: fixed32, b: fixed64) -> fixed32 where a <= b { return a }
-
-module Small
-// says T005 placeholder
-fn f(a: fixed32, b: fixed32) -> fixed32 where a + 0.5 <= b { return a }

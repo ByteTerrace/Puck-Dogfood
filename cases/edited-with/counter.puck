@@ -1,3 +1,0 @@
-/// Another file of the program of `cases/edited-by-name-beside.puck`, which uses what that declares.
-module Counter
-export fn due(n: u32) -> u32 { return Shop.price(n = n) }  // says N001

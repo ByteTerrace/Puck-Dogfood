@@ -1,3 +1,0 @@
-module Main
-// says N001 placeholder "Check the spelling"
-fn add(b: u32, c: u32) -> u32 { return sat(a + b) }

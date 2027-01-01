@@ -1,2 +1,0 @@
-module M
-fn f() -> u8 { return [0] }  // says T011

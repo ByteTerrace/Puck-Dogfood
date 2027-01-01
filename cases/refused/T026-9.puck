@@ -1,4 +1,0 @@
-// edits mend it
-raw module Wrong
-// says T026 placeholder
-struct Eight { to: &[u64; 8] }

@@ -1,3 +1,0 @@
-module Boards
-struct Seats { taken: [u64; 1] bits 100 }  // says T051
-// edits mend it

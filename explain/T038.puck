@@ -1,3 +1,0 @@
-module Light
-enum Phase { idle busy }
-fn number(p: Phase) -> u32 { return u32(p) }  // says T038

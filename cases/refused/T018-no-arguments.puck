@@ -1,4 +1,0 @@
-// edits mend it
-raw module Main
-// says T018 placeholder
-fn f() -> u64 { return xcr0(1) }

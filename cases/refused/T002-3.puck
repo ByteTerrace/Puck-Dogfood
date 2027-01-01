@@ -1,5 +1,0 @@
-module Lift
-state {
-  // says T002
-  small: fixed32 = 40000
-}

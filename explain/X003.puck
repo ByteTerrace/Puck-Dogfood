@@ -1,3 +1,0 @@
-raw module Far
-fn same(p: ptr) -> ptr { return p }
-property(p: ptr) { same(p = p) == p }  // says X003

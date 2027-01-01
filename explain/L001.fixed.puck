@@ -1,5 +1,0 @@
-module Odd
-fn f(a: u8, b: u8) -> bool {
-  let same = a == b
-  return same
-}

@@ -1,2 +1,0 @@
-// says S002 "Expected a function declaration"
-interface Deep { struct Row { a: u8 } }

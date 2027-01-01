@@ -1,3 +1,0 @@
-module Name
-fn name() -> [u8] { return "don\'t" } // says L008
-// edits mend it

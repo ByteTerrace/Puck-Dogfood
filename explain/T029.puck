@@ -1,3 +1,0 @@
-module Tones
-enum Tone { low high }
-export fn tone() -> Tone { return .low }  // says T029

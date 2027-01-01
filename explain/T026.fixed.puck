@@ -1,3 +1,0 @@
-module Count
-struct Counter { n: u32 }
-fn bump(c: &Counter) { c.n = wrap(c.n + 1) }

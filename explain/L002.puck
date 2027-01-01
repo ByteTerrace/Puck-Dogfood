@@ -1,3 +1,0 @@
-module Step
-const stride: fixed64 = 0.01f // says L002
-// edits mend it

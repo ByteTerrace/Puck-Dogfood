@@ -1,4 +1,0 @@
-module RankOfAStruct
-struct Pair { x: u32 y: u32 }
-// says T011 placeholder "`Pair` has no defined order"
-fn use(a: Pair) -> u64 { return rank(a) }

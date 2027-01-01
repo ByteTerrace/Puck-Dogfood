@@ -1,3 +1,0 @@
-module Score
-state { count: i32 }  // says A003
-// edits mend it

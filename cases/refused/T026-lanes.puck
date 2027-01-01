@@ -1,4 +1,0 @@
-// edits mend it
-module Main
-// says T026 placeholder
-fn f(both: &u32x2) -> u32 { return both.x }

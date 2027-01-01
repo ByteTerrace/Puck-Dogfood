@@ -1,3 +1,0 @@
-module Main
-// says S001 no edit "Several values together are a struct", N002 placeholder
-fn a(x: (u32, u32)) -> u32 { return 0 }

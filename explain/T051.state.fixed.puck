@@ -1,3 +1,0 @@
-module Boards
-struct Seats { of: [u64; 2] bits 100 }
-state { taken: Seats }

@@ -1,6 +1,0 @@
-module Desk
-struct Seat { name: [u8; 4] score: i64 }
-state {
-  // says A004
-  seats: [Seat; 3] = 1
-}

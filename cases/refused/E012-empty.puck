@@ -1,3 +1,0 @@
-module Main
-// says E012
-foreign c { }

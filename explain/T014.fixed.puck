@@ -1,2 +1,0 @@
-module Dice
-state { rolls: [u32; 6] }

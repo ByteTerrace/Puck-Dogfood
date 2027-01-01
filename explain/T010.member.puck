@@ -1,3 +1,0 @@
-module Pairs
-struct Pair { }  // says T010
-// edits mend it

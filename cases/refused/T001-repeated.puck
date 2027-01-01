@@ -1,3 +1,0 @@
-module Lanes4
-// says T001 "This value must have type `u32x4` but has type `integer`"
-fn none_of() -> u32x4 { return 0 }

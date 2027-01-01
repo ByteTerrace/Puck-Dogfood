@@ -1,2 +1,0 @@
-module Dice
-state { rolls: array }  // says T014

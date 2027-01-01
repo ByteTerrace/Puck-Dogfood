@@ -1,4 +1,0 @@
-// edits mend it
-module Lift
-// says T009 placeholder
-input lever: [u8; 3]

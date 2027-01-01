@@ -1,4 +1,0 @@
-// edits mend it
-raw module Wrong
-// says E004 placeholder
-fn f(do: fn(i: u32)) depth 9 { f(do = (i) { do(i = 1) }) }

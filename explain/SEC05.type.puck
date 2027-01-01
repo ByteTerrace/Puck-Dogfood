@@ -1,2 +1,0 @@
-module Rates
-fn scaled(rate: secret fixed64) -> u32 { return 0 }  // says SEC05

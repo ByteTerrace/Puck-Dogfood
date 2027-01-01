@@ -1,2 +1,0 @@
-module Count
-fn bump(n: &u32) { }  // says T026

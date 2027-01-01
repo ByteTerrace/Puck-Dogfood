@@ -1,4 +1,0 @@
-module M
-fn f() { }
-example { f(1) }  // says T018
-// edits mend it

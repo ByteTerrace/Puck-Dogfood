@@ -1,4 +1,0 @@
-// edits mend it
-module Lift
-// says N002 placeholder
-export fn tick() { }

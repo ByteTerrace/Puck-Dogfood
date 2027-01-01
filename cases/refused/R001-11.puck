@@ -1,4 +1,0 @@
-// edits mend it
-raw module Wrong
-// says R001 placeholder
-fn left(n: u32) -> u32 { return n - 1 }

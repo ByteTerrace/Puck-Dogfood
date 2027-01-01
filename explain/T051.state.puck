@@ -1,2 +1,0 @@
-module Boards
-state { taken: [u64; 2] bits 100 }  // says T051

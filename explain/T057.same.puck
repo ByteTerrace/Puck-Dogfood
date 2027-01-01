@@ -1,2 +1,0 @@
-module Meter
-fn last(count: u32) -> u32 { return wrap(count) }  // says T057

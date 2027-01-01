@@ -1,3 +1,0 @@
-module Lift
-input lever: [u8; 3]  // says T009
-// edits mend it

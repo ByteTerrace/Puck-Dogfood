@@ -1,2 +1,0 @@
-module Shares
-fn share(key: secret u32) -> secret u32 { return key / 8 }

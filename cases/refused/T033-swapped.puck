@@ -1,8 +1,0 @@
-// edits mend it
-module Main
-fn put(to: u32, by: bool) { }
-fn move_to(to: u32, from: u32) -> u32 { return to }
-// says T033 suggestion
-fn a() { put(1, true) }
-// says T033 suggestion "This call needs named arguments"
-fn b(from: u32, to: u32) -> u32 { return move_to(from, to) }

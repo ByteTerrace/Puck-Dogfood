@@ -1,5 +1,0 @@
-raw module Big
-export fn f() -> u64 {
-  let b = stack(4096)
-  return u64(b)
-}

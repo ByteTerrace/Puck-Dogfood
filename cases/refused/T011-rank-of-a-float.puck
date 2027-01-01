@@ -1,3 +1,0 @@
-module RankOfAFloat
-// says T011 placeholder "`float32` has no defined order"
-export fn use(a: float32) -> u64 { return rank(a) }

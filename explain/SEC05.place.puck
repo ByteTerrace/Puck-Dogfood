@@ -1,2 +1,0 @@
-module Vault
-struct Holder { key: [secret u8] count: u32 }  // says SEC05

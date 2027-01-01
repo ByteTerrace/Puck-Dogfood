@@ -1,3 +1,0 @@
-module M
-const a: [u8; 1] = [0]
-fn f() -> u8 { return a }  // says T011

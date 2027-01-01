@@ -1,4 +1,0 @@
-// edits mend it
-raw module Wrong
-// says T012 placeholder
-foreign puck { fn run(text: [u8]) -> u32 }

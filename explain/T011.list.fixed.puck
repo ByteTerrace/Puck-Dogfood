@@ -1,2 +1,0 @@
-module M
-const a: [u8; 2] = [1, 2]

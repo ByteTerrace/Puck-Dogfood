@@ -1,4 +1,0 @@
-module Halves
-/// Returns half of `x`.
-export fn half(x: u32) -> u32 { return x / 2 }
-identity(x: u32) { half(x = half(x = x)) => x / 4 }

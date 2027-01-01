@@ -1,4 +1,0 @@
-module Desk
-enum Mood { calm busy }
-// says A003 placeholder
-state { moods: [Mood; 3] }

@@ -1,3 +1,0 @@
-module Pairs
-// says T011 "This value must be `u32x2`, but it is a list"
-fn f() -> u32x2 { return [1, 2] }

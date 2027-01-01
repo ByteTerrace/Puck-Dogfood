@@ -1,2 +1,0 @@
-module Totals
-fn all(of: u32x2) -> u64 { return sat(sum(of)) }  // says T050 suggestion "`sat` runs in `u32` before conversion to `u64`"

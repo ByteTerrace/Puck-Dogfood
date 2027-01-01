@@ -1,5 +1,0 @@
-module Refused
-state { n: u32 = 0 }
-tick { n = 1 }
-// says X001 placeholder "`workload` needs a function to time"
-workload(x: u32) { tick }

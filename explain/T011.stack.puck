@@ -1,3 +1,0 @@
-module M
-fn f() { var a: [[u8; 2]; 2] = stack([[u8; 2]; 2]) }  // says T011
-// edits mend it

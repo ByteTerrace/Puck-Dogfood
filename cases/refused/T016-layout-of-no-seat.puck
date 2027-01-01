@@ -1,6 +1,0 @@
-// A seat gives what begins as zeros, and this begins as 3.
-module LayoutOfNoSeat
-struct Gamepad { x: u32 = 3 }
-// says T016 placeholder
-const gamepad: [u8; 32] = layout(Gamepad)
-fn first(at: u32 in 0..32) -> u8 { return gamepad[at] }

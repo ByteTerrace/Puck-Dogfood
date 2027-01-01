@@ -1,3 +1,0 @@
-module M
-fn tick() { }  // says N002
-// edits mend it

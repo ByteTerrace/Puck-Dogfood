@@ -1,3 +1,0 @@
-module Glow
-state { level: float32 = 0 }  // says E001
-// edits mend it

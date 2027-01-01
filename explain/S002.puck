@@ -1,3 +1,0 @@
-module Kinds
-flags Use: u32 { read = 1, write = 2 } // says S002
-// edits mend it

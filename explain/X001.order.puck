@@ -1,4 +1,0 @@
-module M
-fn f(x: u8) { }
-workload(x: u8) { f(x = x) }
-example { f(x = 1) }  // says X001

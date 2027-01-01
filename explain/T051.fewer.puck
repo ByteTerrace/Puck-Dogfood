@@ -1,3 +1,0 @@
-module Boards
-struct Seats { taken: [u64; N / 64 + 1] bits N } where N in 1..=1000  // says T051
-// edits mend it

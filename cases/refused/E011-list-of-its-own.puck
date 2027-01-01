@@ -1,5 +1,0 @@
-module BadList
-fn escapes(x: u32) -> [u32] {
-  let items: [u32] = [x]
-  return items  // says E011
-}

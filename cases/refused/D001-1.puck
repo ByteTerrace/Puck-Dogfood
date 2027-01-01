@@ -1,5 +1,0 @@
-module Main
-// says D001 fix
-/// What a row does.
-enum Phase { idle busy from working }
-raw module Kinds

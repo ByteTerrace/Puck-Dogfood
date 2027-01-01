@@ -1,3 +1,0 @@
-module M
-struct S { a: [u8; 2] }
-fn f(s: &S) { let x = s.a }  // says T011

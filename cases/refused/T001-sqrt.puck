@@ -1,3 +1,0 @@
-module Main
-// says T001 placeholder
-fn f(x: u32) -> u32 { return sqrt(x) }

@@ -1,7 +1,0 @@
-module Wrong
-import Maps
-enum Item { Apple Pear }
-fn cost(prices: &Maps.Map(Item, u32), item: u32) -> u32 {
-  // says T001 "This value must have type `Item` but has type `u32`"
-  return Maps.get(of = &prices, key = item) else 0
-}

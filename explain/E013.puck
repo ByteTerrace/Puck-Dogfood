@@ -1,3 +1,0 @@
-module Skip
-fn f() { discard }  // says E013
-// edits mend it

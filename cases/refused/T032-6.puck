@@ -1,4 +1,0 @@
-// edits mend it
-raw module Wrong
-// says T032 placeholder
-fn f(n: u64?) -> u64 { return n }

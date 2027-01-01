@@ -1,4 +1,0 @@
-module Repro
-
-// says R001 placeholder
-fn unit(n: i32 in -2..=2) -> unit64 { return unit64(n) }

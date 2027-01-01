@@ -1,3 +1,0 @@
-module Menus
-// The menu of a café.
-const dishes: u32 = 3

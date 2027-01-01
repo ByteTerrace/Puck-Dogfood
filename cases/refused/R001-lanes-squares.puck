@@ -1,5 +1,0 @@
-module Wrong
-fn f(v: i32x3) -> i32 {
-  // says R001 placeholder
-  return sum(v * v)
-}

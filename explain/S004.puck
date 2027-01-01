@@ -1,3 +1,0 @@
-module Lift
-stat { height: fixed64 = 0 } // says S004
-// edits mend it

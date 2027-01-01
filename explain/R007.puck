@@ -1,2 +1,0 @@
-module Round
-fn whole(x: fixed64) -> i32 { return round(x) }  // says R007

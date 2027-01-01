@@ -1,6 +1,0 @@
-module Light
-fn level(on: bool) -> u32 {
-  match on {  // says T030
-    else { return 1 }
-  }
-}

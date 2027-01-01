@@ -1,4 +1,0 @@
-// edits mend it
-module Main
-// says T006 placeholder
-fn f(x: float32) -> float32 { return x % 2 }

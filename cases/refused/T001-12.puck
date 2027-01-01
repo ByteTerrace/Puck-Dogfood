@@ -1,3 +1,0 @@
-module Lift
-// says T001
-const stride: fixed64 = 0.01unit64

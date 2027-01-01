@@ -1,2 +1,0 @@
-module Vault
-struct Holder { key: [secret u8; 32] count: u32 }

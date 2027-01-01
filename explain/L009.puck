@@ -1,3 +1,0 @@
-module Name
-const e = 'é' // says L009
-// edits mend it

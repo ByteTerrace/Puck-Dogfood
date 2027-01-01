@@ -1,4 +1,0 @@
-module Bound
-fn f(x: i32) {
-  let n = clamp(x)  // says R018
-}

@@ -1,3 +1,0 @@
-module Desk
-// says T048 placeholder
-fn first(of: [u32; ..=4]) -> u32 { return 0 }

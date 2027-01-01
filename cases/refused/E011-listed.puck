@@ -1,6 +1,0 @@
-module BadList
-fn writable() {
-  let items: &[u32] = [1, 2]  // says T011
-}
-fn two(v: [u32; 2]) -> u64 { return length(v) }
-fn empty() -> u64 { return two(v = []) }  // says R011

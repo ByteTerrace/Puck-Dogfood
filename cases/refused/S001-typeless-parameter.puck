@@ -1,2 +1,0 @@
-module Typeless
-fn f(count) -> u32 { return 1 } // says S001 fix "Expected `:`"

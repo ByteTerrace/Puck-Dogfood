@@ -1,2 +1,0 @@
-module Sums
-fn sum(key: secret u32) -> secret u32 { return wrap(key + 1) }

@@ -1,6 +1,0 @@
-module Count
-fn f() -> u32 {
-  var n: u32 = 1
-  n = 2
-  return n
-}

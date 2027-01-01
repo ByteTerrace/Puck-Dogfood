@@ -1,4 +1,0 @@
-module M
-fn f() { }
-example { true 1u8 == 1 }  // says X001
-// edits mend it

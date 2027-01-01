@@ -1,3 +1,0 @@
-module Kinds
-enum Place: fixed64 { left = 0 right = 1 }  // says T027
-// edits mend it

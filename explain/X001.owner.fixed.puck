@@ -1,3 +1,0 @@
-module M
-fn f() { }
-example { f() }

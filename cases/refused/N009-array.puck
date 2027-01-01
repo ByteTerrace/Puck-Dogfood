@@ -1,6 +1,0 @@
-module Refused
-state { rows: [u8; 4] }
-fn first() -> u8 {
-  // says N009 placeholder "This function cannot read `rows` directly"
-  return rows[0]
-}

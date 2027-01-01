@@ -1,3 +1,0 @@
-module M
-struct S { a: [u8; 2] = 1 }
-fn f() -> S { return S() }  // says T011

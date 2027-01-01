@@ -1,3 +1,0 @@
-module Light
-enum Phase: u8 { idle = 0 busy = 1 }
-fn number(p: Phase) -> u32 { return u32(p) }

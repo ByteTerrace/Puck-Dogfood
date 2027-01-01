@@ -1,3 +1,0 @@
-raw module Wrong
-// says E011 placeholder
-export fn f() -> [u8] { let buffer = stack([u8; 64]) return buffer[0..8] }

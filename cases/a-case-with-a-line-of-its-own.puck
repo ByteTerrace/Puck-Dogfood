@@ -1,4 +1,0 @@
-// puckc check prints "All checks passed"
-module Own
-fn two() -> u32 { return 2 }
-example { two() == 2 }

@@ -1,4 +1,0 @@
-raw module Main
-cell word
-// says N008 suggestion
-fn f() -> u64 { return word }

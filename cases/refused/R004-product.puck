@@ -1,4 +1,0 @@
-module HighProduct
-fn high(a: u128) -> u128 {
-  return wrap((a * a) >> 128)  // says R001 "The value of `a * a` may need 256 bits, but this operation allows only 128"
-}

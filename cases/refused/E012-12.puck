@@ -1,8 +1,0 @@
-module Desk
-struct Seat { name: [u8; 4] score: i64 }
-// says E012
-foreign puck { fn run() -> u32 }
-fn raise(seat: &Seat, by: i64) { seat.score = wrap(seat.score + by) }
-// says N002 placeholder "`run` is already declared"
-export fn run(desk: &State, at: u32) -> i64 {
-}

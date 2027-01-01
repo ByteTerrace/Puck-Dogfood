@@ -1,7 +1,0 @@
-# LF in the repository and in the working tree, on every system.
-* text=auto eol=lf
-# Preserve compiler inputs and byte-exact signing examples even with core.autocrlf=true.
-*.puck text eol=lf
-spec/vectors/** text eol=lf
-# A font is bytes, on every system.
-*.ttf binary

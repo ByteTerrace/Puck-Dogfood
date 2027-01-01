@@ -1,4 +1,0 @@
-// edits mend it
-module Wrong
-// says T026 placeholder "Only a parameter can specify a view length"
-struct Box { view: &[u8; 4] }

@@ -1,3 +1,0 @@
-module Count
-fn bump(n: u32) -> u32 { return n }
-tick { let n = bump(n = &state) }  // says T036

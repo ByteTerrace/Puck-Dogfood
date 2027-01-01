@@ -1,4 +1,0 @@
-// edits mend it
-raw module Wrong
-// says R018 placeholder
-fn f() { let n = clamp(3) + 1 }

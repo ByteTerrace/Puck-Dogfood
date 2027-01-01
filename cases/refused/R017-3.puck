@@ -1,4 +1,0 @@
-// edits mend it
-raw module Wrong
-// says R017 placeholder
-fn f(v: unit64x2) -> bool { return v.x * v.y != v.x }

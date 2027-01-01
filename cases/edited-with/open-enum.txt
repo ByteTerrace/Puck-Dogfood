@@ -1,2 +1,0 @@
-=== replace Answers.Found c2b0e8b3
-export enum Found { there(T) gone } where T in zeroed

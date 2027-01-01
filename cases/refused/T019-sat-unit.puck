@@ -1,6 +1,0 @@
-module Repro
-
-// says T019 placeholder
-fn turned(x: fixed64, y: fixed64) -> fixed64 { return sat(x + y) }
-// says T019 placeholder
-fn scaled(x: unit64, y: fixed64) -> fixed64 { return sat(x * y) }

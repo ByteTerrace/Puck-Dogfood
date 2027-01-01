@@ -1,5 +1,0 @@
-module Lift
-state {
-  // says N001 placeholder
-  at: vec2 = (0, 0)
-}

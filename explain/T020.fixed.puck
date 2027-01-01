@@ -1,2 +1,0 @@
-module Lift
-fn first(height: fixed64x2) -> fixed64 { return height.x }

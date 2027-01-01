@@ -1,4 +1,0 @@
-// edits mend it
-raw module Main
-// says R008 placeholder
-fn f() -> ptr { return stack(2000000) }

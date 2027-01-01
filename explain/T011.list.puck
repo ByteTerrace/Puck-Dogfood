@@ -1,2 +1,0 @@
-module M
-fn f() { let a = [1, 2] }  // says T011

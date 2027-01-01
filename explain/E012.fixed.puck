@@ -1,2 +1,0 @@
-module Peek
-fn read(p: [u32]) -> u32 { return p[0] else 0 }

@@ -1,4 +1,0 @@
-// edits mend it
-module Main
-// says T001 placeholder
-fn f(x: i64) -> u64 { return isqrt(x) }

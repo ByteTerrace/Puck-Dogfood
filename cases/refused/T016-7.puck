@@ -1,3 +1,0 @@
-module Lift
-// says T016 placeholder
-const primes: [u32; 3] = [2, 3]

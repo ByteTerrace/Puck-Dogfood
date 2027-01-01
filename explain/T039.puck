@@ -1,3 +1,0 @@
-module Infer
-fn f() -> u8 { return ~'0' }  // says T039
-// edits mend it
