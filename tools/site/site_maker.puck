@@ -11,6 +11,7 @@ import CommandLines
 import Console
 import Environment
 import FileSystem
+import Interners
 import Lists
 import Paths
 import Program
@@ -101,9 +102,10 @@ positional fn makes(w: &Work) -> bool {
   let worlds = room.joined([w.made, "/page"])
   let panel = "src/host/web/panel/panel.puck"
   return compiles(&w, ["link", "tools/interfaces/interfaces.puck", "--platform", here, "--out-file", w.tool])
-      and compiles(&w, ["page", "--out", worlds])
+      and compiles(&w, ["page", "--compiler-sources", "--out", worlds])
       and has_the_cards(&w, worlds)
       and copies_page(&w, worlds)
+      and desktop_sources(&w)
       and draws(&w, "site_home", [])
       and draws(
         &w,
@@ -145,7 +147,7 @@ positional fn makes(w: &Work) -> bool {
           "src/site/site_zips.puck",
         ])
       and copies_from(&w, "src/net/web", ["net.js"])
-      and copies_from(&w, "src/site", ["account.js", "workshop.js", "panel.js", "studio.js"])
+      and copies_from(&w, "src/site", ["account.js", "workshop.js", "panel.js", "studio.js", "desk.js", "toolchain.js"])
       and copies_all(&w, "src/site/pictures", "", [])
       and copies_all(&w, "src/site/fonts", "", ["LICENSE.txt"])
       and copies(&w, "src/site/fonts/LICENSE.txt", "fonts_license.txt")
@@ -157,10 +159,12 @@ positional fn makes(w: &Work) -> bool {
 positional fn has_base(w: &Work, names: [[u8]]) -> bool {
   let room = &w.p.room
   let base = FileSystem.read("src/site/base.css", most_file, &room, &w.why) else { return false }
+  let workshop = FileSystem.read("src/site/workshop.css", most_file, &room, &w.why) else { return false }
   for name in names {
+    let extra = if name == "site_workshop.css" then workshop else ""
     let path = room.joined([w.out, "/", name])
     let sheet = FileSystem.read(path, most_file, &room, &w.why) else { return false }
-    if not FileSystem.write(path, room.joined([base, sheet]), .stored, FileSystem.How(), &w.why) { return false }
+    if not FileSystem.write(path, room.joined([base, extra, sheet]), .stored, FileSystem.How(), &w.why) { return false }
   }
   return true
 }
@@ -248,6 +252,49 @@ positional fn copies_page(w: &Work, page: [u8]) -> bool {
   return FileSystem.create_folders(room.joined([w.out, "/play"]), .stored, &w.why)
       and copies_all(&w, page, "", ["index.html", "panel.css", "panel.js", "panel.wasm"])
       and copies_all(&w, room.joined([page, "/play"]), "play/", [])
+}
+
+// The native backends share the page's library. Only an author exporting a desktop game needs
+// these additional sources. Keep the inventories so the browser builds the same programs.
+positional fn desktop_sources(w: &Work) -> bool {
+  let room = &w.p.room
+  let data = stack(Lists.List(u8))
+  let seen = stack(Interners.Interner)
+  let version = FileSystem.read(room.joined([w.out, "/version"]), most_file, &room, &w.why) else { return false }
+  add_part(&w, &data, "web/desktop-of", version)
+  for name in stack(["runtime", "host/Windows", "host/Linux", "targets/Windows", "targets/Linux", "launcher/shared"]) {
+    let file = room.joined(["programs/", name, ".sources"])
+    let text = FileSystem.read(file, most_file, &room, &w.why) else { return false }
+    add_part(&w, &data, file, text)
+    let lines = stack(Texts.Cursor(rest = text))
+    while lines.rest != "" bound greatest(u32) {
+      let path = Texts.trimmed(lines.read_part('\n'))
+      if path == "" { continue }
+      let had = seen.count()
+      if seen.intern(path, &room.from) == none { return false }
+      if seen.count() == had { continue }
+      if FileSystem.is_folder(path) {
+        let files = stack(Lists.List(FileSystem.Entry))
+        if not FileSystem.list_all(path, &room, &files, &w.why) { return false }
+        for one in files.used() {
+          if one.kind != .file or not Texts.ends_with(text = one.path, end = ".puck") { continue }
+          let bytes = FileSystem.read(one.path, most_file, &room, &w.why) else { return false }
+          add_part(&w, &data, one.path, bytes)
+        }
+      } else {
+        let bytes = FileSystem.read(path, most_file, &room, &w.why) else { return false }
+        add_part(&w, &data, path, bytes)
+      }
+    }
+  }
+  return not room.short
+      and FileSystem.write(room.joined([w.out, "/desktop"]), data.used(), .stored, FileSystem.How(), &w.why)
+}
+
+positional fn add_part(w: &Work, data: &Lists.List(u8), path: [u8], bytes: [u8]) {
+  let room = &w.p.room
+  room.push_all(&data, room.joined(["/", path, " ", room.decimal(length(bytes)), "\n"]))
+  room.push_all(&data, bytes)
 }
 
 // Whether the page in [folder] has each world that the first page of the website leads to.
