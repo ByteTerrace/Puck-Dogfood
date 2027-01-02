@@ -37,9 +37,9 @@ entry(start: ptr) -> u32 {
   let words = stack(Lists.List(Environment.Argument))
   if not w.p.environment.arguments(&w.p.room, &words, &w.why) { return w.p.end(2) }
   let what = words.used()
-  let a = what[1].text else ""
-  let b = what[2].text else ""
-  let first = what[0].text else ""
+  let a = Environment.word(what, 1)
+  let b = Environment.word(what, 2)
+  let first = Environment.word(what, 0)
   let is_done = if first == "new" then begins(&w, a)
       else if first == "copy" then copies(&w, a, b)
       else if first == "file" then writes_file(&w, a)
@@ -118,10 +118,7 @@ positional fn module_in(text: [u8]) -> [u8] {
   while r.rest != "" bound greatest(u32) {
     let line = stack(Texts.Cursor(rest = r.read_line()))
     if not line.consume_prefix("module ") { continue }
-    let name = Texts.trimmed(line.rest)
-    var count: u64 = 0
-    while count < length(name) and Texts.is_name_byte(c = name[count]) bound greatest(u32) { count += 1 }
-    return name[0..count]
+    return Texts.name_at(Texts.trimmed(line.rest), 0)
   }
   return ""
 }
@@ -143,9 +140,7 @@ positional fn puts_game(w: &Work, name: [u8], store: [u8]) -> bool {
     if one.kind != .file { continue }
     let bytes = FileSystem.read(one.path, most_file, &room, &w.why) else { return false }
     let path = one.path[length("/store")..] else { continue }
-    for part in stack(["/out/run/", store, path, " ", room.decimal(length(bytes)), "\n", bytes]) {
-      room.push_all(&to, part)
-    }
+    room.push_parts(&to, ["/out/run/", store, path, " ", room.decimal(length(bytes)), "\n", bytes])
   }
   return FileSystem.create_folders("/pack/play", .visible, &w.why)
       and writes(&w, room.joined(["/pack/play/", name]), to.used())
@@ -187,10 +182,10 @@ positional fn unpacks(w: &Work, name: [u8]) -> bool {
       w.p.room.push(&seen, file)
       if bad.used > 0 {
       } else if is_double {
-        bad.write("It has two files of the name ")
+        bad.write("The ZIP contains two files named ")
         bad.write(file)
       } else if SiteNames.wrong_in(SiteNames.file_name(file)) != none {
-        bad.write("The name of this file needs small letters, digits and _: ")
+        bad.write("Invalid filename. Start with a lowercase letter and use up to 40 lowercase letters, digits or underscores before .puck. Rename ")
         bad.write(file)
       } else if length(bytes) > most_edited {
         count[0] = count[0] | 2
@@ -199,15 +194,15 @@ positional fn unpacks(w: &Work, name: [u8]) -> bool {
       }
     }
   })
-  if not is_read { Console.write_error("This is not a whole ZIP file.\n") return false }
+  if not is_read { Console.write_error("The ZIP file is invalid or incomplete.\n") return false }
   if count[0] & 2 != 0 { return says_long() }
   if bad.used > 0 { Console.write_error(bad.shortened()) return false }
-  if count[0] == 0 { Console.write_error("There is no Puck source in this file.\n") return false }
+  if count[0] == 0 { Console.write_error("The ZIP contains no .puck files.\n") return false }
   return true
 }
 
 fn says_long() -> bool {
-  Console.write_error("A source in it has more than 512 KiB, which the editor does not open.\n")
+  Console.write_error("A source file exceeds the editor’s 512 KiB limit.\n")
   return false
 }
 
@@ -232,9 +227,9 @@ positional fn tells(w: &Work, words: [Environment.Argument]) -> bool {
       if not has_world(text, name) { continue }
       let said = stack(Texts.Writer(to = stack([u8; 160])))
       // The first page says it better of the worlds that it has.
-      for k in 0..length(SiteHome.cards) { if SiteHome.cards[k].name == name { said.write(SiteHome.cards[k].says) } }
+      said.write(first(for card in SiteHome.cards where card.name == name { card.says }) else "")
       if said.used == 0 { write_sentence(&said, text) }
-      for part in stack([name, "\t", short_of(said.shortened()), "\n"]) { room.push_all(&to, part) }
+      room.push_parts(&to, [name, "\t", short_of(said.shortened()), "\n"])
     }
   }
   return Console.write(to.used())

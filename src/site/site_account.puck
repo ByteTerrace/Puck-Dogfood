@@ -7,6 +7,7 @@ import SiteLines
 import SiteLooks
 import Styles
 import Texts
+import Utf8
 
 export enum Class: u8 {
   account = 0 first = 1 second = 2 danger = 3 state = 4 dialog = 5 about = 6 name = 7 quiet = 8 buttons = 9
@@ -193,29 +194,27 @@ export fn view(ui: &Parts.Ui(Class, Event, 32, 4096), model: Model) {
 
 // The first letter of a name, which in UTF-8 has one to four bytes.
 positional fn first_letter(name: [u8]) -> [u8] {
-  var end: u64 = min(1, length(name))
-  while end < length(name) and name[end] & 0xC0 == 0x80 bound 4 { end += 1 }
-  return name[0..end]
+  return name[0..Utf8.next_start(name, 0)]
 }
 
 example { first_letter("Ada") == "A" and first_letter("\u{C9}va") == "\u{C9}" and first_letter("") == "" }
 
 positional fn about(ui: &Parts.Ui(Class, Event, 32, 4096), model: Model) {
   let is_in = is_in(model.step)
-  ui.dialog(.dialog, if is_in then "Your account" else "The sign-in did not work", .close, () {
+  ui.dialog(.dialog, if is_in then "Your account" else "Sign-in failed", .close, () {
     ui.group(.about, () {
       if is_in {
         ui.paragraph(.name, model.name.shown())
         ui.paragraph(.quiet, model.user.shown())
         ui.paragraph(none, match model.step {
-          sets_up { "Your account is being set up. That can take a few minutes the first time." }
+          sets_up { "Setting up your account. This can take a few minutes." }
           failed { "Your account could not be set up." }
           ready { "Your account is ready." }
           else { "You are signed in." }
         })
-        ui.paragraph(.quiet, "Your worlds are saved in this browser alone, not in your account.")
+        ui.paragraph(.quiet, "This browser saves your worlds locally. Signing in won’t sync them across devices.")
       } else {
-        ui.paragraph(.name, "The sign-in did not work")
+        ui.paragraph(.name, "Sign-in failed")
       }
       if model.step == .failed or model.step == .refused { ui.paragraph(.quiet, model.reason.shown()) }
       ui.group(.buttons, () {

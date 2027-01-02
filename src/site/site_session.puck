@@ -28,6 +28,7 @@ import SiteLines
 import SiteOnboarding
 import Surroundings
 import Texts
+import Urls
 
 // The application of ByteTerrace, its directory, and the right to call its functions as the user. None is a secret.
 const tenant: [u8] = "e09734be-ca09-41ec-b70d-98f5536fb774"
@@ -151,7 +152,7 @@ positional fn set_up(b: &Jobs.Base, s: &Session) -> bool {
 // it has said why there is no use in asking again.
 positional fn ask_apart(b: &Jobs.Base, s: &Session, posts: bool, is_first: bool) -> SiteOnboarding.Next? {
   let j = &Jobs.open(&b)[0] else {
-    tell(.failed, "There is no memory.", "")
+    tell(.failed, "Not enough memory to set up your account.", "")
     return none
   }
   let what: SiteOnboarding.Next? = ask(&j, &s, posts, is_first)
@@ -176,7 +177,7 @@ positional fn ask(j: &Jobs.Job, s: &Session, posts: bool, is_first: bool) -> Sit
   if not Credentials.send(&j, &s.who, &s.want, &request, &response) { return none }
   let what = SiteOnboarding.next(response.status, SiteOnboarding.state_of(&j, response.body), is_first)
   if what != .rejected and what != .broken { return what }
-  let said: [u8] = if what == .rejected then "The service turned the account down"
+  let said: [u8] = if what == .rejected then "The service rejected the account setup request"
       else "The service could not set up the account"
   let _ = j.fail(.failed, [said, " (HTTP ", j.room.decimal(response.status), ")."])
   return none
@@ -193,7 +194,7 @@ positional fn leave(j: &Jobs.Job, s: &Session) -> bool {
   tell(.signed_out, "", "")
   let authority = EntraTenants.authority_of(&j, "")
   let query = stack(Lists.List(u8))
-  EntraTokens.put(&j, &query, "post_logout_redirect_uri", s.origin)
+  Urls.push_pair(&j.room, &query, "post_logout_redirect_uri", s.origin)
   let address = j.room.joined([authority, "/", tenant, "/oauth2/v2.0/logout?", query.used()])
   let _ = Surroundings.visit(.leave, address, s.origin, &j.room.zeros(1), 0)
   return true
