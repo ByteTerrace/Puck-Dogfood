@@ -28,6 +28,7 @@ const saying_names: [[u8]; Editor.Saying] = [
   shows = "shows",
   gathers = "gathers",
   sets = "sets",
+  diagnostics = "diagnostics",
 ]
 
 positional fn send_text(name: [u8], text: [u8]) {
@@ -120,6 +121,37 @@ const class_names: [[u8]; Editor.Class] = [
   bar_wrong = "bar-wrong",
   bar_warning = "bar-warning",
   bar_found = "bar-found",
+  info = "info",
+  info_top = "info-top",
+  info_body = "info-body",
+  info_actions = "info-actions",
+  info_action = "info-action",
+  info_origin = "info-origin",
+  info_code = "info-code",
+  info_word = "info-word",
+  info_error = "info-error",
+  info_warning = "info-warning",
+  info_small = "info-small",
+  info_short_body = "info-short-body",
+  status_action = "status-action",
+  palette = "palette",
+  prompt = "prompt",
+  choice = "choice",
+  shortcut = "shortcut",
+  pick_head = "pick-head",
+  guidance = "guidance",
+  ready = "ready",
+  pick_close = "pick-close",
+  pick_foot = "pick-foot",
+  issue_rows = "issue-rows",
+  issue = "issue",
+  issue_error = "issue-error",
+  issue_warning = "issue-warning",
+  issue_note = "issue-note",
+  issue_location = "issue-location",
+  submit = "submit",
+  invalid = "invalid",
+  issue_meta = "issue-meta",
 ]
 
 export struct Live { page: LivePages.Page(Editor.Class, Editor.Event, 12288, 1048576) model: Editor.Model }
@@ -223,6 +255,19 @@ export positional fn step(live: &Live) -> u32 {
     if name == "focus" {
       is_known = true
       Editor.hear_focus(model = &live.model)
+    }
+    if name == "picker" {
+      is_known = true
+      Editor.hear_picker(model = &live.model, list = LivePages.piece(handed, 1) else "", do = &do)
+    }
+    if name == "symbol" {
+      is_known = true
+      Editor.hear_symbol(
+        model = &live.model,
+        command = LivePages.piece(handed, 1) else "",
+        cell = LivePages.piece(handed, 2) else "",
+        do = &do,
+      )
     }
     if not is_known { return 0 }
   }

@@ -1,8 +1,9 @@
-// The scripts of the workshop: the account in its bar, and the page that compiles and plays (`src/host/web/page.js`).
+import { desk } from './desk.js';
+
+// Only the pane geometry belongs on the path to first paint. Restore even a
+// custom split before loading the programs that populate the three mounts.
 const asks = new URLSearchParams(location.search);
+export const layout = asks.has('play') ? null : desk();
 // What plays alone has a page of its own.
-if (asks.has('play')) location.replace(`play.html${location.search}`);
-else {
-  import('./account.js');
-  import('./page.js');
-}
+if (!layout) location.replace(`play.html${location.search}`);
+else import('./page.js');

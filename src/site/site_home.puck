@@ -46,7 +46,17 @@ export enum Class: u8 {
 
 export const styles: [Styles.Style; Class] = [
   page = Styles.Style(flow = .column, least_height = .window(100)),
-  bar = SiteLooks.bar,
+  bar = Styles.Style(
+    flow = .row,
+    align = .center,
+    gap = .rem(0.75),
+    is_rigid = true,
+    is_centered = true,
+    width = .percent(100),
+    most_width = .rem(72),
+    least_height = SiteLooks.bar_high,
+    padding = Styles.sides(.rem(0.375), .rem(1.25)),
+  ),
   brand = SiteLooks.brand,
   way = Styles.Style(is_rigid = true, weight = .medium, color = .text, hover = Styles.Look(color = .accent)),
   account = SiteLooks.account,
@@ -101,25 +111,16 @@ export const styles: [Styles.Style; Class] = [
   cannot = Styles.Style(weight = .semibold, color = .danger)
 ]
 
-/// A sample world. The workshop finds it by its source name.
-export positional struct Card { name: [u8] title: [u8] says: [u8] }
+/// A world of the website, by its source name, and what it is.
+export positional struct Card { name: [u8] says: [u8] }
 
-/// Sample descriptions for the workshop's list of worlds.
+/// The worlds that the website has, in the order of the workshop's list. The maker of the site leaves all others of the
+/// checkout out.
 export const cards: [Card] = [
-  ("overland", "Overland", "Drive and jump over the dunes, or stop, open the door and use the car's own furniture."),
-  ("wolf", "Wolf", "One sheep of the flock throws the wrong shadow. Find it before the shadow stands up."),
-  ("stroll", "Stroll", "The table shows this floor as it was a moment ago. Step onto it and walk beside yourself."),
-  ("court", "Court", "Break 32 panes of glass in 20 seconds. Hold Shift or a shoulder button to wind time back."),
-  ("slice", "Slice", "Draw a line, and the glass parts along it. Cut it into equal shares, with up to four players."),
-  ("cells", "Cells", "Three colors hunt one another, and a cell that is caught takes the color of its hunter.")
+  ("pinball", "Eclipse: wake two sleeping suns, and sink the ball into a black hole."),
+  ("humblegamingbrick", "A portable machine that plays the cartridge you give it."),
+  ("humblegamingdeck", "A console that plays the cartridge you give it.")
 ]
-
-/// The world of the large picture.
-export const first: Card = (
-  "pinball",
-  "Pinball",
-  "Eclipse: wake two sleeping suns, and sink the ball into a black hole."
-)
 const picture_wide: u32 = 640
 const picture_high: u32 = 360
 
@@ -128,7 +129,11 @@ export fn view(ui: &Parts.Ui(Class, bool, 160, 8192)) {
     ui.header(.bar, () {
       ui.image(.mark, "puck-48.png", "", 48, 48)
       ui.link(.brand, "Puck", "./", false)
-      ui.nav(.links, "Main", () { ui.link(.way, "Workshop", "workshop.html", false) })
+      ui.nav(
+        .links,
+        "Main",
+        () { ui.link(.way, "Workshop", "workshop.html", false) ui.link(.way, "Reference", SiteLooks.language, false) },
+      )
       ui.place(.account, "account")
     })
     ui.main(.content, () {
@@ -160,18 +165,18 @@ export fn view(ui: &Parts.Ui(Class, bool, 160, 8192)) {
         ui.group(.facts, () {
           fact_of(
             &ui,
-            "It compiles here",
-            "The compiler is WebAssembly and runs on your machine. No server sees your source.",
+            "Build in your browser",
+            "Your code stays on your machine. You can even edit the Puck compiler and its standard library, then rebuild them in the Workshop.",
           )
           fact_of(
             &ui,
-            "You edit while it runs",
-            "The world keeps its state and takes the change a moment after the last key.",
+            "Edit as you play",
+            "Press Resume to start playing. Change the code and see what happens without losing your place.",
           )
           fact_of(
             &ui,
-            "It stays in your browser",
-            "Your worlds are kept in this browser until you clear its data. Send one as a link, or download it.",
+            "Share a playable build",
+            "Share a link, export a web game, or build for Windows, Linux or UEFI on x86-64. Download the source to keep a backup.",
           )
         })
       })

@@ -31,7 +31,7 @@ export enum Class: u8 {
   title = 4
   world_button = 5
   kept = 6
-  account = 7
+  file_row = 7
   first = 8
   second = 9
   plain = 10
@@ -121,17 +121,20 @@ export enum Class: u8 {
   add = 94
   dividers = 95
   export_sheet = 96
-  export_close = 97
+  sheet_close = 97
   export_targets = 98
   for_windows = 99
   for_linux = 100
   for_web = 101
+  for_uefi = 109
+  for_source = 110
   export_link = 102
   export_source = 103
   export_ready = 104
   export_running = 105
   export_world = 106
   export_build = 107
+  more = 108
 }
 
 // From here on the sources stand beside the world. On a narrower screen one area has the room, and a switch chooses it.
@@ -193,11 +196,12 @@ export const styles: [Styles.Style; Class] = [
     color = .quiet,
     wide = Styles.Change(from = wide, flow = .stack),
   ),
-  account = Styles.Style(
+  file_row = Styles.Style(flow = .row, align = .center, is_rigid = true),
+  more = Styles.Style(
     is_rigid = true,
-    width = .rem(5.5),
-    height = SiteLooks.control,
-    wide = Styles.Change(from = wide, width = .rem(8)),
+    color = .quiet,
+    round = SiteLooks.round,
+    hover = Styles.Look(color = .accent, background = .soft),
   ),
   first = SiteLooks.first,
   second = SiteLooks.second,
@@ -234,11 +238,13 @@ export const styles: [Styles.Style; Class] = [
   panes = Styles.Style(flow = .column, grows = 1, least_width = .px(0), least_height = .px(0)),
   dividers = Styles.Style(),
   export_sheet = SiteLooks.dialog,
-  export_close = tool,
+  sheet_close = tool,
   export_targets = Styles.Style(flow = .row),
   for_windows = SiteLooks.second,
   for_linux = SiteLooks.second,
+  for_source = SiteLooks.second,
   for_web = SiteLooks.second,
+  for_uefi = SiteLooks.second,
   export_link = Styles.Style(flow = .row),
   export_source = Styles.Style(flow = .row),
   export_ready = Styles.Style(flow = .column),
@@ -624,21 +630,23 @@ export struct Problem {
   weight: SiteProblems.Weight = .error
   code: Parts.Written(16)
   text: Parts.Written(256)
+  from_editor: bool = false
+  from_build: bool = false
   has_fix: bool = false
 }
 
 /// What a dialog asks.
 export enum Dialog: u8 {
   nothing = 0 worlds = 1 create = 2 copy = 3 name_world = 4 delete_world = 5 restore = 6 add_file = 7 name_file = 8
-  delete_file = 9 export = 10 take = 11 bring = 12 help = 13
+  delete_file = 9 take = 10 bring = 11
 }
 /// Which area a narrow screen shows.
 export enum Area: u8 { code = 0 game = 1 talk = 2 files = 3 }
 /// Whether the browser has the last edit.
 export enum Kept: u8 { saved = 0 saving = 1 lost = 2 }
 
-/// The selected game build stays selected until the user chooses another.
-export enum ExportTarget: u8 { windows = 0 linux = 1 web = 2 }
+/// The selected export target stays selected until the user chooses another.
+export enum ExportTarget: u8 { windows = 0 linux = 1 web = 2 uefi = 3 source = 4 }
 
 export struct Model {
   panel: Panel.Model
@@ -651,14 +659,13 @@ export struct Model {
   catalog: Parts.Written(65536)
   filter: Parts.Written(256)
   shows_log: bool = false              /// Whether the log shows, and not the problems.
-  is_held: bool = false
+  is_held: bool = true
   is_building: bool = true
   /// Whether the problems are those of the text before the last edit.
   is_stale: bool = false
   problems: [Problem; most_problems]
   problem_count: u32 in 0..=most_problems = 0
-  told_last: u32 in 0..=most_problems = 0    /// The problem that the compiler tells more of.
-  fix_count: u32 = 0                   /// How many edits the compiler offers for them.
+  told_last: u32 in 0..=most_problems = most_problems    /// The problem that the compiler tells more of.
   is_played: bool = false              /// Whether the keys go to the world.
   notice: Parts.Written(256)           /// What happened last.
   can_undo: bool = false
@@ -673,9 +680,15 @@ export struct Model {
   wrong: SiteNames.Wrong? = none
   /// Whether the page is at work for a dialog, and why it could not do that.
   is_busy: bool = false
-  target: ExportTarget = .windows
+  rename_after_copy: Parts.Written(256)
+  shows_export: bool = false
+  connected: bool = false
+  shows_help: bool = false
+  target: ExportTarget = .source
   download: Parts.Written(192)
   exporting: Parts.Written(128)
+  export_world: Parts.Written(256)
+  export_error: Parts.Written(512)
   failed: Parts.Written(256)
   // What goes to the page with the event.
   from: Parts.Written(256)
@@ -688,12 +701,12 @@ export struct Model {
 
 export enum Event {
   panel(Panel.Event)
-  world(u32) own_world(u32) file(u32)
+  world(u32) own_world(u32) file(u32) options(u32) switch_world switch_file
   show(Area) problems log toggle_files filter browse
   hold step again fill
   problem(u32) fix
-  ask(Dialog) name send close
-  choose_target(ExportTarget) game_out cancel_export save_export back_export sources_out link_out
+  ask(Dialog) name send close close_sheet
+  choose_target(ExportTarget) game_out cancel_export save_export back_export sources_out link_out github_out
   undo dismiss play
 }
 
@@ -703,14 +716,15 @@ export fn hear_worlds(model: &Model, all: [u8]) { Panel.hear_worlds(model = &mod
 export fn hear_own(model: &Model, all: [u8]) { model.own.set(all) }
 export fn hear_world(model: &Model, name: [u8]) {
   Panel.hear_world(model = &model.panel, name = name)
+  model.connected = false
   model.scope.set("")
   model.catalog.set("")
   model.filter.set("")
   model.has_begun = false
   model.problem_count = 0
+  model.told_last = most_problems
   model.is_stale = false
   model.is_building = true
-  model.is_held = false
 }
 export fn hear_files(model: &Model, all: [u8]) { Panel.hear_files(model = &model.panel, all = all) }
 export fn hear_file(model: &Model, name: [u8]) { Panel.hear_file(model = &model.panel, name = name) }
@@ -725,6 +739,16 @@ export fn hear_tool_log(model: &Model, kind: u32, text: [u8]) {
 export fn hear_console(model: &Model) {
   model.shows_log = true
   model.area = .talk
+}
+
+/// Reveal the editor before it opens a modal in the single-pane layout.
+export fn hear_code(model: &Model) { model.area = .code }
+
+example {
+  let model = stack(Model)
+  update(model = &model, event = .show(.files), value = "")
+  hear_code(model = &model)
+  model.area == .code
 }
 export fn hear_data(model: &Model, has: bool) { Panel.hear_data(model = &model.panel, has = has) }
 export fn hear_frames(model: &Model, text: [u8]) { Panel.hear_frames(model = &model.panel, text = text) }
@@ -782,12 +806,34 @@ export fn hear_fell(model: &Model, code: u32) {
 }
 /// The page paused the world or let it go on.
 export fn hear_held(model: &Model, is: bool) { model.is_held = is }
+
+example {
+  let model = stack(Model)
+  model.is_held
+  update(model = &model, event = .hold, value = "")
+  not model.is_held
+  hear_held(model = &model, is = true)
+  hear_began(model = &model)
+  hear_rested(model = &model)
+  model.is_held
+  hear_held(model = &model, is = false)
+  hear_began(model = &model)
+  not model.is_held
+}
 /// The folders of the samples. A world of one's own cannot have their names, which are not all names of worlds.
 export fn hear_folders(model: &Model, all: [u8]) { model.folders.set(all) }
 /// What each sample is: a line with its name, a tab and a sentence.
 export fn hear_about(model: &Model, all: [u8]) { model.about.set(all) }
 /// Somebody came to see all worlds.
 export fn hear_all(model: &Model) { open(&model, .worlds) }
+
+/// The browser owns dismissal. Closing a popover leaves a running export and its result alone.
+export fn hear_sheet(model: &Model, name: [u8], visible: bool) {
+  if name == "export" { model.shows_export = visible }
+  if name == "help" { model.shows_help = visible }
+}
+
+export fn hear_connected(model: &Model, connected: bool) { model.connected = connected }
 export fn hear_built(model: &Model, code: u32) {
   model.is_building = false
   if code == 0 { forget_stale(&model) }
@@ -795,8 +841,24 @@ export fn hear_built(model: &Model, code: u32) {
 /// What was asked for in a dialog is over.
 export fn hear_done(model: &Model, name: [u8]) {
   model.is_busy = false
-  model.exporting.set("")
-  if model.failed.count == 0 and model.download.count == 0 {
+  if model.failed.count == 0 {
+    // The copy has its own paths. Resolve the chosen row again, never the active editor file.
+    if name == "makes" and model.rename_after_copy.count > 0 {
+      let rows = stack(Texts.Cursor(rest = model.panel.files.shown()))
+      while rows.rest != "" bound 4096 {
+        let path = rows.read_part('\n')
+        if Texts.last_part(path, '/') == model.rename_after_copy.shown() {
+          model.from.set(path)
+          if has_own_file(model) { open(&model, .name_file) return }
+        }
+      }
+      hear_notice(
+        model = &model,
+        text = "The copy was made, but the file could not be found.",
+        can_undo = false,
+        stays = false,
+      )
+    }
     if model.dialog == .add_file or model.dialog == .name_file or model.dialog == .delete_file {
       model.filter.set("")
       model.area = .code
@@ -805,10 +867,33 @@ export fn hear_done(model: &Model, name: [u8]) {
   }
 }
 
+example {
+  let model = stack(Model)
+  hear_world(model = &model, name = "demo")
+  hear_files(model = &model, all = "/worlds/demo/a.puck\n/worlds/demo/b.puck")
+  hear_manage(model = &model, action = "rename", path = "/worlds/demo/b.puck")
+  update(model = &model, event = .name, value = "mine")
+  update(model = &model, event = .send, value = "")
+  hear_own(model = &model, all = "mine")
+  hear_world(model = &model, name = "mine")
+  hear_files(model = &model, all = "/worlds/mine/a.puck\n/worlds/mine/b.puck")
+  hear_done(model = &model, name = "makes")
+  model.dialog == .name_file and model.from.shown() == "/worlds/mine/b.puck" and model.name.shown() == "b"
+}
+
 export fn hear_exporting(model: &Model, step: [u8]) { model.exporting.set(step) }
 
-export fn hear_download(model: &Model, file: [u8]) { model.download.set(file) }
+export fn hear_download(model: &Model, file: [u8]) {
+  model.exporting.set("")
+  model.download.set(file)
+}
 export fn hear_failed(model: &Model, why: [u8]) { model.failed.set(why) }
+
+/// A background export can finish while another world or a rename form is open.
+export fn hear_export_error(model: &Model, why: [u8]) {
+  model.exporting.set("")
+  model.export_error.set(why)
+}
 
 /// What a program says: 2 for what is wrong, and 3 for the page itself.
 export fn hear_line(model: &Model, kind: u32, text: [u8]) {
@@ -816,11 +901,12 @@ export fn hear_line(model: &Model, kind: u32, text: [u8]) {
   let r = stack(Texts.Cursor(rest = text))
   while r.rest != "" bound greatest(u32) {
     let line = r.read_line()
-    if model.problem_count > 0 and Texts.starts_with(text = line, front = "  fix:") {
-      model.fix_count = sat(model.fix_count + 1)
-      if model.told_last < most_problems { model.problems[model.told_last].has_fix = true }
+    if model.told_last < model.problem_count
+        and model.told_last < most_problems
+        and Texts.starts_with(text = line, front = "  fix:") {
+      model.problems[model.told_last].has_fix = true
     }
-    if let problem = SiteProblems.read(line) { take_problem(&model, problem) }
+    if let problem = SiteProblems.read(line) { take_problem(&model, problem, false) }
     // The store that plays has no place for another world, or for one of another name.
     if kind != 3 and has(line, "NOD35") { model.needs_restart = true }
     // The world took the edit, or began.
@@ -834,6 +920,25 @@ export fn hear_line(model: &Model, kind: u32, text: [u8]) {
   }
 }
 
+example {
+  let model = stack(Model)
+  let hint = "/worlds/ice/ice.puck:4:1: info T019: So\n  fix: edit\n"
+  hear_line(model = &model, kind = 2, text = hint)
+  hear_line(model = &model, kind = 2, text = hint)
+  model.problem_count == 1 and fix_count(model) == 1
+  hear_diagnostics(model = &model, text = hint)
+  model.problem_count == 1 and fix_count(model) == 1
+  hear_builds(model = &model)
+  hear_rested(model = &model)
+  model.problem_count == 1 and fix_count(model) == 0
+  hear_diagnostics(model = &model, text = "")
+  model.problem_count == 0
+  hear_line(model = &model, kind = 2, text = hint)
+  hear_world(model = &model, name = "copy")
+  hear_line(model = &model, kind = 2, text = "  fix: stale\n")
+  model.problem_count == 0 and fix_count(model) == 0
+}
+
 positional fn clear_notice(model: &Model) {
   model.notice.set("")
   model.can_undo = false
@@ -843,22 +948,53 @@ positional fn clear_notice(model: &Model) {
 positional fn has(text: [u8], part: [u8]) -> bool { return Texts.find(text = text, part = part) != none }
 
 positional fn forget_stale(model: &Model) {
-  if model.is_stale { model.problem_count = 0 model.fix_count = 0 }
+  if model.is_stale { forget_problems(&model, false) }
   model.is_stale = false
 }
 
-positional fn take_problem(model: &Model, told: SiteProblems.Problem) {
-  forget_stale(&model)
-  if told.weight == .error { model.is_building = false }
+// Build output and the language server can report the same problem at different times.
+// Replace only the incoming set. Only the build tells which fixes can be applied.
+positional fn forget_problems(model: &Model, editor: bool) {
+  var left: u32 in 0..=most_problems = 0
+  let last = model.told_last
+  model.told_last = most_problems
+  for k in 0..model.problem_count {
+    let one = &model.problems[k]
+    if editor { one.from_editor = false } else { one.from_build = false one.has_fix = false }
+    if not one.from_editor and not one.from_build { continue }
+    if last == k and editor { model.told_last = left }
+    if left < k and left < most_problems { model.problems[left] = model.problems[k] }
+    left = min(left + 1, most_problems)
+  }
+  model.problem_count = left
+}
+
+export fn hear_diagnostics(model: &Model, text: [u8]) {
+  forget_problems(&model, true)
+  let r = stack(Texts.Cursor(rest = text))
+  while r.rest != "" bound greatest(u32) {
+    if let problem = SiteProblems.read(r.read_line()) { take_problem(&model, problem, true) }
+  }
+}
+
+positional fn fix_count(model: Model) -> u32 {
+  return count(for k in 0..model.problem_count where model.problems[k].has_fix)
+}
+
+positional fn take_problem(model: &Model, told: SiteProblems.Problem, editor: bool) {
+  if not editor {
+    forget_stale(&model)
+    if told.weight == .error { model.is_building = false }
+  }
   // A check and the build tell the same one.
   for n in 0..model.problem_count {
     let other = &model.problems[n]
     if other.line == told.line and other.code.shown() == told.code and other.file.shown() == told.file {
-      model.told_last = n
+      if editor { other.from_editor = true } else { other.from_build = true model.told_last = n }
       return
     }
   }
-  if model.problem_count >= most_problems { return }
+  if model.problem_count >= most_problems { if not editor { model.told_last = most_problems } return }
   let one = &model.problems[model.problem_count]
   one.file.set(told.file)
   one.line = told.line
@@ -866,7 +1002,9 @@ positional fn take_problem(model: &Model, told: SiteProblems.Problem) {
   one.code.set(told.code)
   one.text.set(told.text)
   one.has_fix = false
-  model.told_last = model.problem_count
+  one.from_editor = editor
+  one.from_build = not editor
+  if not editor { model.told_last = model.problem_count }
   model.problem_count += 1
 }
 
@@ -890,10 +1028,11 @@ example {
 
 positional fn is_own(model: Model) -> bool { return SiteNames.has_line(model.own.shown(), model.panel.world.shown()) }
 
-// Whether the file that shows is one of this world. The editor goes to files of other worlds and of the library too.
+// File actions can target a different file from the one in the editor.
 positional fn has_own_file(model: Model) -> bool {
-  let r = stack(Texts.Cursor(rest = model.panel.file.shown()))
+  let r = stack(Texts.Cursor(rest = model.from.shown()))
   return is_own(model)
+      and SiteNames.has_line(model.panel.files.shown(), model.from.shown())
       and r.consume_prefix("/worlds/")
       and r.consume_prefix(model.panel.world.shown())
       and r.consume_prefix("/")
@@ -927,6 +1066,7 @@ positional fn has_file(model: Model, name: [u8]) -> bool {
 positional fn open(model: &Model, what: Dialog) {
   // Only a world of one's own has files that come and go. Another one is copied first.
   model.dialog = if (what == .add_file or what == .name_file) and not is_own(model) then .copy else what
+  model.rename_after_copy.set("")
   model.failed.set("")
   model.wrong = none
   let world = model.panel.world.shown()
@@ -935,11 +1075,88 @@ positional fn open(model: &Model, what: Dialog) {
   match model.dialog {
     create, take { put_free_name(&model, "my_world") }
     copy { put_free_name(&model, world) }
-    name_world { model.name.set(world) }
+    name_world { if is_own(model) { model.name.set(world) } else { put_free_name(&model, world) } }
     add_file { model.name.set("") }
-    name_file { model.name.set(SiteNames.file_name(model.panel.file.shown())) }
+    name_file { model.name.set(SiteNames.file_name(model.from.shown())) }
     else { }
   }
+}
+
+/// The file menu owns its target even when the editor has another file open.
+export fn hear_manage(model: &Model, action: [u8], path: [u8]) {
+  if model.is_busy or model.dialog != .nothing { return }
+  if action == "rename-world" { open(&model, .name_world) return }
+  if action == "rename" and not is_own(model) {
+    if not Texts.starts_with(text = path, front = "/worlds/")
+        or not SiteNames.has_line(model.panel.files.shown(), path) {
+      return
+    }
+    open(&model, .copy)
+    model.rename_after_copy.set(Texts.last_part(path, '/'))
+    return
+  }
+  if action == "copy" { open(&model, .copy) return }
+  if action == "import" { open(&model, .take) return }
+  if action != "rename" and action != "delete" { return }
+  model.from.set(path)
+  if not has_own_file(model) or model.from.shown() != path { return }
+  if action == "delete" and not has(model.panel.files.shown(), "\n") { return }
+  open(&model, if action == "rename" then .name_file else .delete_file)
+}
+
+example {
+  let model = stack(Model)
+  hear_world(model = &model, name = "mine")
+  let file = "/worlds/mine/other.puck"
+  hear_files(model = &model, all = "/worlds/mine/main.puck\n/worlds/mine/other.puck")
+  hear_file(model = &model, name = "/worlds/mine/main.puck")
+  update(model = &model, event = .switch_file, value = "")
+  model.dialog == .nothing
+  hear_manage(model = &model, action = "rename", path = file)
+  model.dialog == .copy and model.rename_after_copy.shown() == "other.puck"
+  update(model = &model, event = .close, value = "")
+  hear_manage(model = &model, action = "rename-world", path = "")
+  model.dialog == .name_world
+  update(model = &model, event = .name, value = "my_copy")
+  update(model = &model, event = .send, value = "")
+  var copied = false
+  says(event = .send, model = model, say = (one) {
+    if one.what == .makes and one.file == "my_copy" and one.text == "mine" { copied = true }
+  })
+  copied
+  hear_done(model = &model, name = "makes")
+  hear_own(model = &model, all = "mine")
+  hear_manage(model = &model, action = "rename-world", path = "")
+  model.dialog == .name_world and model.name.shown() == "mine"
+  update(model = &model, event = .close, value = "")
+  hear_manage(model = &model, action = "delete", path = "/worlds/mine/missing.puck")
+  model.dialog == .nothing
+  hear_manage(model = &model, action = "rename", path = file)
+  model.dialog == .name_file and model.name.shown() == "other"
+  update(model = &model, event = .name, value = "renamed")
+  update(model = &model, event = .send, value = "")
+  model.is_sent and model.from.shown() == file and model.to.shown() == "/worlds/mine/renamed.puck"
+  model.panel.file.shown() == "/worlds/mine/main.puck"
+}
+
+example {
+  let model = stack(Model)
+  hear_world(model = &model, name = "mine")
+  hear_own(model = &model, all = "mine")
+  let other = "/worlds/mine/other.puck"
+  hear_files(model = &model, all = other)
+  hear_manage(model = &model, action = "delete", path = other)
+  model.dialog == .nothing
+  hear_files(model = &model, all = "/worlds/mine/main.puck\n/worlds/mine/other.puck")
+  hear_file(model = &model, name = "/worlds/mine/main.puck")
+  hear_manage(model = &model, action = "delete", path = other)
+  model.dialog == .delete_file and not model.is_sent
+  update(model = &model, event = .send, value = "")
+  var deleted = false
+  says(event = .send, model = model, say = (said) {
+    if said.what == .drops and said.file == other { deleted = true }
+  })
+  deleted
 }
 
 positional fn put_free_name(model: &Model, name: [u8]) {
@@ -952,6 +1169,10 @@ positional fn put_free_name(model: &Model, name: [u8]) {
 
 // Whether the dialog can go on, and then what goes to the page.
 positional fn can_send(model: &Model) -> bool {
+  if (model.dialog == .name_file or model.dialog == .delete_file) and not has_own_file(model) {
+    model.failed.set("This file is no longer available.")
+    return false
+  }
   let name = model.name.shown()
   match model.dialog {
     create, copy, name_world, add_file, name_file, take, bring {
@@ -970,10 +1191,9 @@ positional fn can_send(model: &Model) -> bool {
     create { model.from.set("") }
     add_file { model.to.set(path.shortened()) }
     name_file {
-      if name == SiteNames.file_name(model.panel.file.shown()) { model.dialog = .nothing return false }
-      model.from.set(model.panel.file.shown())
+      if name == SiteNames.file_name(model.from.shown()) { model.dialog = .nothing return false }
       model.to.set(path.shortened())
-      SiteNames.put_module(&model.old_module, SiteNames.file_name(model.panel.file.shown()))
+      SiteNames.put_module(&model.old_module, SiteNames.file_name(model.from.shown()))
       SiteNames.put_module(&model.new_module, name)
     }
     name_world { if name == model.panel.world.shown() { model.dialog = .nothing return false } }
@@ -1013,8 +1233,7 @@ export fn update(model: &Model, event: Event, value: [u8]) {
     problems { model.shows_log = false model.area = .talk }
     log { model.shows_log = true model.area = .talk }
     hold { model.is_held = not model.is_held }
-    again { model.is_held = false }
-    step, fill, fix, play { }
+    again, step, fill, fix, play, options, switch_world, switch_file { }
     undo, dismiss { clear_notice(&model) }
     problem(n) {
       if n < model.problem_count {
@@ -1030,17 +1249,26 @@ export fn update(model: &Model, event: Event, value: [u8]) {
       model.is_sent = not model.is_busy and can_send(&model)
       if model.is_sent { model.is_busy = true model.failed.set("") }
     }
-    save_export, cancel_export { }
+    save_export, cancel_export, close_sheet { }
+    github_out { }
     back_export { model.download.set("") }
     choose_target(target) {
-      if not model.is_busy { model.target = target model.failed.set("") }
+      if model.exporting.count == 0 and model.download.count == 0 { model.target = target model.export_error.set("") }
     }
-    game_out, sources_out, link_out {
+    game_out {
+      if model.target != .source and model.exporting.count == 0 and model.download.count == 0 {
+        model.is_sent = true
+        model.exporting.set("Starting build\u{2026}")
+        model.export_world.set(model.panel.world.shown())
+        model.export_error.set("")
+      }
+    }
+    sources_out, link_out {
       model.is_sent = not model.is_busy
       model.is_busy = true
       model.failed.set("")
     }
-    close { if not model.is_busy { model.download.set("") model.dialog = .nothing } }
+    close { if not model.is_busy { model.dialog = .nothing model.failed.set("") } }
   }
 }
 
@@ -1070,7 +1298,7 @@ example {
   not tree.short and not tree.misplaced
   count(for i in 0..tree.count where tree.parts[i].kind == .details and tree.parts[i].is_chosen) == 2
   count(for i in 0..tree.count where tree.parts[i].kind == .details and not tree.parts[i].is_chosen) == 1
-  count(for i in 0..tree.count where tree.parts[i].kind == .details and tree.parts[i].end == i + 5) == 1
+  count(for i in 0..tree.count where tree.parts[i].kind == .details and tree.parts[i].end == i + 7) == 1
   update(model = &model, event = .file(1), value = "")
   model.panel.file.shown() == "/src/puckc/two.puck"
   update(model = &model, event = .browse, value = "world")
@@ -1079,21 +1307,27 @@ example {
   update(model = &model, event = .choose_target(.linux), value = "")
   model.target == .linux and not model.is_busy and not model.is_sent
   update(model = &model, event = .game_out, value = "")
-  model.is_sent and model.is_busy
+  model.is_sent and not model.is_busy and model.exporting.count > 0
   update(model = &model, event = .choose_target(.web), value = "")
   model.target == .linux
   update(model = &model, event = .game_out, value = "")
   not model.is_sent
   hear_exporting(model = &model, step = "Building")
-  hear_done(model = &model, name = "exports")
-  not model.is_busy and model.exporting.shown() == ""
-  update(model = &model, event = .ask(.export), value = "")
+  hear_export_error(model = &model, why = "Build failed")
+  not model.is_busy and model.exporting.shown() == "" and model.export_error.shown() == "Build failed"
+  hear_sheet(model = &model, name = "export", visible = true)
   update(model = &model, event = .game_out, value = "")
+  hear_sheet(model = &model, name = "export", visible = false)
+  not model.shows_export and not model.is_busy and model.exporting.count > 0
+  hear_world(model = &model, name = "other")
+  hear_manage(model = &model, action = "copy", path = "")
   hear_download(model = &model, file = "ice_linux_x86-64.zip")
-  hear_done(model = &model, name = "exports")
-  model.dialog == .export and not model.is_busy and model.download.count > 0
+  model.dialog == .copy and model.exporting.count == 0
+  update(model = &model, event = .close, value = "")
+  hear_sheet(model = &model, name = "export", visible = true)
+  model.shows_export and not model.is_busy and model.download.count > 0
   update(model = &model, event = .back_export, value = "")
-  model.dialog == .export and model.download.count == 0
+  model.shows_export and model.download.count == 0
 }
 
 example {
@@ -1110,14 +1344,15 @@ example {
   not ui.short and not ui.misplaced
   count(for i in 0..ui.count where ui.parts[i].kind == .summary and ui.text_of(ui.parts[i].text) == "net") == 1
   count(for i in 0..ui.count where ui.parts[i].kind == .summary and ui.text_of(ui.parts[i].text) == "web") == 1
-  count(for i in 0..ui.count where ui.parts[i].kind == .details and ui.parts[i].end == i + 9) == 1
-  count(for i in 0..ui.count where ui.parts[i].kind == .details and ui.parts[i].end == i + 6) == 1
+  count(for i in 0..ui.count where ui.parts[i].kind == .details and ui.parts[i].end == i + 15) == 1
+  count(for i in 0..ui.count where ui.parts[i].kind == .details and ui.parts[i].end == i + 10) == 1
   count(for i in 0..ui.count where ui.parts[i].kind == .details and not ui.parts[i].is_chosen) == 2
   update(model = &model, event = .filter, value = "HTTP")
   let filtered = stack(Parts.Ui(Class, Event, 3000, 458752))
   files_of(&filtered, model)
   not filtered.short and not filtered.misplaced
   count(for i in 0..filtered.count where filtered.classes[i] == .source) == 1
+  count(for i in 0..filtered.count where filtered.classes[i] == .more) == 1
   for i in 0..filtered.count {
     if filtered.classes[i] == .source { update(model = &model, event = filtered.events[i], value = "") }
   }
@@ -1128,7 +1363,6 @@ example {
 
 positional fn go_to(model: &Model, name: [u8]) {
   hear_world(model = &model, name = name)
-  model.is_held = false
   if not model.undo_stays { clear_notice(&model) }
   model.dialog = .nothing
 }
@@ -1152,7 +1386,7 @@ example {
   hear_world(model = &model, name = "mine")
   hear_files(model = &model, all = "/worlds/mine/mine.puck")
   hear_file(model = &model, name = "/worlds/mine/mine.puck")
-  update(model = &model, event = .ask(.name_file), value = "")
+  hear_manage(model = &model, action = "rename", path = "/worlds/mine/mine.puck")
   update(model = &model, event = .name, value = "ice_rink.puck")
   update(model = &model, event = .send, value = "")
   model.to.shown() == "/worlds/mine/ice_rink.puck" and model.new_module.shown() == "IceRink"
@@ -1180,6 +1414,8 @@ export enum Saying {
   brings
   /// Copies a link that carries the world.
   links
+  /// Opens the dialog of `<puck-github>`.
+  github
   undoes
   /// Gives the keys to the game.
   focuses
@@ -1189,6 +1425,7 @@ export enum Saying {
   forgets
   holds steps fills
   /// Shows the line `line` of `file`.
+  menu
   browses
   goes
 }
@@ -1224,6 +1461,12 @@ export fn says(event: Event, model: Model, say: fn(said: Said)) {
       })
     }
     world, own_world { say(said = Said(what = .plays, text = model.panel.world.shown())) }
+    switch_world { say(said = Said(what = .menu, text = "worlds")) }
+    switch_file { say(said = Said(what = .menu, file = file, text = "files")) }
+    options(n) {
+      let paths = if model.scope.shown() == "" then model.panel.files.shown() else model.catalog.shown()
+      say(said = Said(what = .menu, file = nth_line(paths, n), text = "options"))
+    }
     browse { say(said = Said(what = .browses, text = model.scope.shown())) }
     file { say(said = Said(what = .shows, file = file)) }
     hold { say(said = Said(what = .holds, is_yes = model.is_held)) }
@@ -1235,15 +1478,25 @@ export fn says(event: Event, model: Model, say: fn(said: Said)) {
     choose_target { }
     game_out {
       if model.is_sent {
-        let target = match model.target { windows { "windows" } linux { "linux" } web { "" } }
-        say(said = Said(what = .exports, text = target))
+        match model.target {
+          windows { say(said = Said(what = .exports, text = "windows")) }
+          linux { say(said = Said(what = .exports, text = "linux")) }
+          uefi { say(said = Said(what = .exports, text = "uefi")) }
+          web { say(said = Said(what = .exports, text = "")) }
+          source { }
+        }
       }
     }
     save_export { if model.download.count > 0 { say(said = Said(what = .downloads)) } }
-    close, back_export { if not model.is_busy { say(said = Said(what = .forgets_export)) } }
+    close_sheet { say(said = Said(what = .menu, text = "close")) }
+    back_export { if not model.is_busy { say(said = Said(what = .forgets_export)) } }
     cancel_export { if model.exporting.shown() != "" { say(said = Said(what = .cancels_export)) } }
     sources_out { if model.is_sent { say(said = Said(what = .packs)) } }
     link_out { if model.is_sent { say(said = Said(what = .links)) } }
+    github_out {
+      say(said = Said(what = .menu, text = "close"))
+      say(said = Said(what = .github))
+    }
     undo { say(said = Said(what = .undoes)) }
     play { say(said = Said(what = .focuses)) }
     ask(what) {
@@ -1254,8 +1507,13 @@ export fn says(event: Event, model: Model, say: fn(said: Said)) {
       if model.is_sent {
         let name = model.name.shown()
         say(said = match model.dialog {
-          create, copy { Said(what = .makes, file = name, text = model.from.shown()) }
-          name_world { Said(what = .names, text = name) }
+          create, copy {
+            Said(what = .makes, file = name, text = model.from.shown(), was = model.rename_after_copy.shown())
+          }
+          name_world {
+            if is_own(model) then Said(what = .names, text = name)
+                else Said(what = .makes, file = name, text = model.panel.world.shown())
+          }
           delete_world { Said(what = .deletes) }
           restore { Said(what = .restores) }
           add_file { Said(what = .adds, file = model.to.shown()) }
@@ -1268,14 +1526,14 @@ export fn says(event: Event, model: Model, say: fn(said: Said)) {
               name = model.new_module.shown(),
             )
           }
-          delete_file { Said(what = .drops, file = file) }
+          delete_file { Said(what = .drops, file = model.from.shown()) }
           take { Said(what = .takes, file = name) }
           bring { Said(what = .brings, file = name) }
-          nothing, worlds, export, help { Said(what = .packs) }
+          nothing, worlds { Said(what = .packs) }
         })
       }
     }
-    show, problems, log, toggle_files, filter, name, dismiss { }
+    show, problems, log, toggle_files, filter, name, dismiss, close { }
   }
 }
 
@@ -1329,9 +1587,8 @@ positional fn kept_in(model: Model) -> [u8] {
     saving { "Saving\u{2026}" }
     lost { "Not saved" }
     saved {
-      if is_own(model) then "Saved in this browser"
-          else if model.is_edited then "Sample, changed and saved"
-          else "Sample"
+      if is_own(model) or model.is_edited then "Saved in this browser"
+          else "Built-in world. Edits are saved in this browser."
     }
   }
 }
@@ -1365,43 +1622,36 @@ positional fn bar_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model) {
   ui.heading(.headline_side, 1, "Workshop")
   ui.group(.title, () {
     let title = stack(Texts.Writer(to = stack([u8; 80])))
-    title.write(model.panel.world.shown())
+    title.write(SiteNames.title_of(model.panel.world.shown()))
     title.write(" \u{25BE}")
     let label = stack(Texts.Writer(to = stack([u8; 96])))
-    for part in stack(["Worlds. This is ", model.panel.world.shown()]) { label.write(part) }
+    for part in stack(["Switch world, current world ", SiteNames.title_of(model.panel.world.shown())]) {
+      label.write(part)
+    }
     ui.press_button(
       .world_button,
       title.shortened(),
-      .ask(.worlds),
-      Parts.Press(label = label.shortened(), tip = "Open, make, name or copy a world"),
+      .switch_world,
+      Parts.Press(label = label.shortened(), tip = "Switch or manage worlds"),
     )
-    ui.text(.kept, kept_in(model))
-    if model.is_edited and not is_own(model) {
-      ui.group(.side, () {
-        ui.press_button(.act, "Reset", .ask(.restore), Parts.Press(tip = "Back to the sample as it was"))
-      })
-    }
+    ui.text(.kept, if model.kept == .saved and not model.is_edited and not is_own(model) then "" else kept_in(model))
   })
-  ui.place(.build, "build")
+  ui.place(.build, "commands")
+  ui.place(.build, "export")
+  ui.controls(.export_sheet, "Export", () { if model.shows_export { ways_out(&ui, model) } })
   ui.place(.side, "layout")
-  ui.group(.side, () { ui.press_button(.plain, "Help", .ask(.help), Parts.Press(tip = "Keys, and the language")) })
-  ui.press_button(
-    .first,
-    "Export",
-    .ask(.export),
-    Parts.Press(tip = "Export for Windows, Linux or the web, copy a link or save source files"),
-  )
-  ui.place(.account, "account")
+  ui.place(.build, "settings")
+  ui.place(.build, "help")
+  ui.controls(.dialog, "Help", () { if model.shows_help { help_of(&ui) } })
 }
 
 positional fn files_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model) {
   let scope = model.scope.shown()
   ui.group(.strip, () {
-    ui.pick(.scope, .browse, "", "Source files", () {
-      ui.option("World files", "world", scope == "")
+    ui.pick(.scope, .browse, "source-scope", "Source files", () {
       ui.option("Compiler", "compiler", scope == "compiler")
       ui.option("Standard library", "std", scope == "std")
-      ui.option("Source drafts", "drafts", scope == "drafts")
+      ui.option("World files", "world", scope == "")
     })
     if scope == "" {
       ui.press_button(.add, "+", .ask(.add_file), Parts.Press(label = "New file", tip = "New file"))
@@ -1411,7 +1661,13 @@ positional fn files_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model) 
     ui.field(
       .filter,
       .filter,
-      Parts.Field(value = model.filter.shown(), entry = .search, hint = "Filter files", label = "Filter files"),
+      Parts.Field(
+        value = model.filter.shown(),
+        entry = .search,
+        name = "filter",
+        hint = "Filter files",
+        label = "Filter files",
+      ),
     )
   })
   ui.place(.build, "source-status")
@@ -1435,12 +1691,27 @@ example {
   let model = stack(Model)
   update(model = &model, event = .browse, value = "std")
   let bar = stack(Parts.Ui(Class, Event, 3000, 458752))
+  hear_sheet(model = &model, name = "export", visible = true)
   bar_of(&bar, model)
+  count(for i in 0..bar.count where bar.parts[i].kind == .dialog) == 0
+  count(for i in 0..bar.count where bar.classes[i] == .first and bar.events[i] == .sources_out) == 1
   not bar.short and not bar.misplaced
-  count(for i in 0..bar.count where bar.parts[i].kind == .place and bar.text_of(bar.parts[i].name) == "build") == 1
+  count(for i in 0..bar.count where bar.parts[i].kind == .place and bar.text_of(bar.parts[i].name) == "build") == 0
+  let code = stack(Parts.Ui(Class, Event, 3000, 458752))
+  source_bar(&code, model)
+  count(for i in 0..code.count where code.parts[i].kind == .place and code.text_of(code.parts[i].name) == "build") == 1
   let files = stack(Parts.Ui(Class, Event, 3000, 458752))
   files_of(&files, model)
   not files.short and not files.misplaced
+  let choices = stack(Texts.Writer(to = stack([u8; 64])))
+  for i in 0..files.count {
+    let part = files.parts[i]
+    if part.kind == .option {
+      choices.write(files.text_of(part.text))
+      choices.write("\n")
+    }
+  }
+  choices.shortened() == "Compiler\nStandard library\nWorld files\n"
   count(for i in 0..files.count where files.parts[i].kind == .place
       and files.text_of(files.parts[i].name) == "build") == 0
   count(for i in 0..files.count where files.parts[i].kind == .place
@@ -1490,13 +1761,24 @@ positional fn files_below(
     let name = stack(Texts.Writer(to = stack([u8; 272])))
     name.write(file)
     if wrong > 0 { name.write("  (") name.write_number(wrong) name.write(")") }
-    ui.press_button(
-      if wrong > 0 then Class.source_wrong else Class.source,
-      name.shortened(),
-      .file(index),
-      Parts.Press(is_chosen = shows, tip = path),
-    )
-    if shows { ui.show_by(1) }
+    ui.group(.file_row, () {
+      ui.press_button(
+        if wrong > 0 then Class.source_wrong else Class.source,
+        name.shortened(),
+        .file(index),
+        Parts.Press(is_chosen = shows, tip = path),
+      )
+      if shows { ui.show_by(1) }
+      let label = stack(Texts.Writer(to = stack([u8; 288])))
+      label.write("Actions for ")
+      label.write(file)
+      ui.press_button(
+        .more,
+        "\u{22EF}",
+        .options(index),
+        Parts.Press(label = label.shortened(), tip = label.shortened()),
+      )
+    })
   }
 }
 
@@ -1517,6 +1799,7 @@ example {
 }
 
 positional fn source_bar(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model) {
+  ui.place(.side, "move-code")
   ui.group(.side, () {
     let tip = if model.hides_files then "Show files" else "Hide files"
     ui.press_button(
@@ -1528,15 +1811,17 @@ positional fn source_bar(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model
   })
   let path = model.panel.file.shown()
   let file = Texts.last_part(path, '/')
-  if Texts.nth_part(path, '/', 1) == "worlds" and (has_own_file(model) or not is_own(model)) {
-    let tip = if is_own(model) then "Rename or delete this file" else "Make a copy to manage files"
-    ui.press_button(.current, file, .ask(.name_file), Parts.Press(tip = tip))
-  } else {
-    ui.text(.current, file)
-  }
+  ui.press_button(
+    .current,
+    if file == "" then "Files" else file,
+    .switch_file,
+    Parts.Press(is_disabled = file == "", tip = "Switch files or manage this file"),
+  )
+  ui.place(.build, "build")
 }
 
 positional fn play_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model) {
+  ui.place(.side, "move-game")
   let hold_tip = if model.is_held then "Resume (F6)" else "Pause and return to code (F6)"
   ui.press_button(
     if model.is_held then Class.held else Class.play,
@@ -1545,6 +1830,7 @@ positional fn play_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model) {
     Parts.Press(tip = hold_tip),
   )
   ui.press_button(.restart, "Restart", .again, Parts.Press(label = "Restart", tip = "Restart and discard this run"))
+  ui.place(.build, "speed")
   if model.is_held { ui.press_button(.step, "Step", .step, Parts.Press(label = "Step", tip = "Step one tick")) }
   if model.panel.has_data {
     ui.press_button(
@@ -1587,9 +1873,11 @@ example {
 }
 
 positional fn talk_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model) {
-  let has_fixes = model.fix_count > 0 and not model.shows_log
+  let fixes = fix_count(model)
+  let has_fixes = fixes > 0 and not model.shows_log
   // A narrow screen has these two in its switch.
   ui.controls(if has_fixes then Class.strip else Class.strip_game, "What the compiler says", () {
+    ui.place(.side, "move-output")
     ui.group(.tabs, () {
       let title = stack(Texts.Writer(to = stack([u8; 32])))
       write_problems(&title, model)
@@ -1600,8 +1888,8 @@ positional fn talk_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model) {
     if has_fixes {
       let title = stack(Texts.Writer(to = stack([u8; 32])))
       title.write("Apply ")
-      title.write_number(model.fix_count)
-      title.write(if model.fix_count == 1 then " fix" else " fixes")
+      title.write_number(fixes)
+      title.write(if fixes == 1 then " fix" else " fixes")
       ui.press_button(.act, title.shortened(), .fix, Parts.Press(tip = "The edits that the compiler is sure of"))
     }
   })
@@ -1610,6 +1898,7 @@ positional fn talk_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model) {
     let how = Parts.Field(
       value = model.panel.command.shown(),
       entry = .code,
+      name = "command",
       hint = "Type a command, such as help or check",
       label = "A command of the compiler",
     )
@@ -1664,8 +1953,6 @@ positional fn dialog_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model)
   match model.dialog {
     nothing { }
     worlds { ui.dialog(.dialog_wide, "Worlds", .close, () { worlds_of(&ui, model) }) }
-    export { ui.dialog(.export_sheet, "Export", .close, () { ways_out(&ui, model) }) }
-    help { ui.dialog(.dialog, "Help", .close, () { help_of(&ui) }) }
     bring {
       name_form(
         &ui,
@@ -1680,13 +1967,27 @@ positional fn dialog_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model)
       name_form(
         &ui,
         model,
-        "Make a copy",
-        if is_own(model) then "The copy begins with the files as they are now."
-            else "A sample keeps its files. In a copy of your own you can add, rename and delete them.",
+        if model.rename_after_copy.count > 0 then "Copy world to rename a file" else "Make a copy",
+        if model.rename_after_copy.count > 0
+            then "Choose a name for your copy. Next, rename the file in that copy. The built-in world stays unchanged."
+            else if is_own(model) then "The copy begins with the files as they are now."
+            else "Copy this built-in world with your edits. You can add, rename and delete files in the copy.",
         "Copy",
       )
     }
-    name_world { name_form(&ui, model, "Rename the world", "What you played of it stays.", "Rename") }
+    name_world {
+      if is_own(model) {
+        name_form(&ui, model, "Rename world", "Your saved game goes with it.", "Rename")
+      } else {
+        name_form(
+          &ui,
+          model,
+          "Rename world",
+          "This creates a copy with your edits under the new name. The built-in world stays unchanged.",
+          "Save a copy",
+        )
+      }
+    }
     add_file {
       name_form(
         &ui,
@@ -1705,7 +2006,9 @@ positional fn dialog_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model)
         "Rename",
       )
     }
-    take { name_form(&ui, model, "Import a world", "A ZIP file that you exported, or a single Puck file.", "Import") }
+    take {
+      name_form(&ui, model, "Import a world", "Choose a source ZIP from Export or a single .puck file.", "Import")
+    }
     delete_world {
       sure(
         &ui,
@@ -1715,9 +2018,17 @@ positional fn dialog_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model)
         "Delete",
       )
     }
-    delete_file { sure(&ui, model, "Delete this file?", "Undo brings it back, until your next step here.", "Delete") }
+    delete_file {
+      sure(
+        &ui,
+        model,
+        title_of("Delete ", model, &stack(Parts.Written(96))),
+        "Undo brings it back, until your next step here.",
+        "Delete",
+      )
+    }
     restore {
-      sure(&ui, model, "Reset the sample?", "Your changes to it go. Make a copy first to keep them.", "Reset")
+      sure(&ui, model, "Reset this built-in world?", "Your changes to it go. Make a copy first to keep them.", "Reset")
     }
   }
 }
@@ -1735,12 +2046,11 @@ positional fn worlds_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model)
     ui.group(.buttons, () {
       ui.press_button(.first, "New world", .ask(.create), Parts.Press(is_first = true))
       ui.button(.second, "Import", .ask(.take))
-      ui.group(.narrow, () { ui.button(.second, "Help", .ask(.help)) })
     })
     ui.group(.part, () {
       let title = stack(Texts.Writer(to = stack([u8; 96])))
       title.write("THIS WORLD: ")
-      title.write(model.panel.world.shown())
+      title.write(SiteNames.title_of(model.panel.world.shown()))
       ui.text(.kicker, title.shortened())
       ui.paragraph(.quiet, kept_in(model))
       ui.group(.buttons, () {
@@ -1749,7 +2059,7 @@ positional fn worlds_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model)
           ui.button(.second, "Rename", .ask(.name_world))
           ui.group(.end, () { ui.button(.risky, "Delete", .ask(.delete_world)) })
         } else if model.is_edited {
-          ui.button(.risky, "Reset the sample", .ask(.restore))
+          ui.button(.risky, "Reset changes", .ask(.restore))
         }
       })
     })
@@ -1764,7 +2074,7 @@ positional fn worlds_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model)
       })
     }
     ui.group(.part, () {
-      ui.text(.kicker, "SAMPLES")
+      ui.text(.kicker, "BUILT-IN WORLDS")
       ui.list(.worlds, () {
         let r = stack(Texts.Cursor(rest = model.panel.worlds.shown()))
         var n: u32 = 0
@@ -1776,7 +2086,12 @@ positional fn worlds_of(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model)
 
 positional fn world_row(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model, name: [u8], event: Event) {
   ui.item(.world_line, 0, () {
-    ui.press_button(.world_row, name, event, Parts.Press(is_chosen = name == model.panel.world.shown()))
+    ui.press_button(
+      .world_row,
+      SiteNames.title_of(name),
+      event,
+      Parts.Press(is_chosen = name == model.panel.world.shown()),
+    )
     ui.text(.world_says, said_of(model.about.shown(), name))
   })
 }
@@ -1797,14 +2112,22 @@ example {
       and said_of("", "ice") == ""
 }
 
+// What a game without a system lacks (`spec/uefi.md` §2, §3.5, §3.7, §3.8), for who chooses before it is built.
+const uefi_limits: [u8] = "The game is not signed, so Secure Boot has to be off. It has no sound, and the processor draws the picture. Turning the PC off is how you stop it, and at a bad moment that loses the save."
+
 positional fn ways_out(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model) {
-  let how = Parts.Press(is_disabled = model.is_busy)
+  let running = model.exporting.count > 0
+  let how = Parts.Press(is_disabled = model.is_busy or running)
   let target = model.target
-  let has_error = error_count(model) > 0
+  let has_error = target != .source and error_count(model) > 0
   ui.group(.row, () {
     ui.heading(.headline, 2, "Export")
-    ui.text(.export_world, model.panel.world.shown())
-    ui.press_button(.export_close, "Close", .close, how)
+    ui.text(
+      .export_world,
+      SiteNames.title_of(if running or model.download.count > 0 then model.export_world.shown()
+          else model.panel.world.shown()),
+    )
+    ui.button(.sheet_close, "Close", .close_sheet)
   })
   if model.download.count > 0 {
     ui.group(.export_ready, () {
@@ -1813,41 +2136,57 @@ positional fn ways_out(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model) 
       ui.paragraph(.quiet, match target {
         windows { "Extract the ZIP and open launcher.exe. Keep the game files in the same folder." }
         linux { "Extract the ZIP and run ./launcher from the game folder." }
+        uefi {
+          "Extract the ZIP onto an empty FAT32 USB stick, with the folder EFI at its top. Turn Secure Boot off and start the PC from the stick."
+        }
+        source { "Import this ZIP into Workshop to continue editing." }
         web { "Extract the ZIP and upload its contents to a web host. Open index.html through the host." }
       })
       ui.group(.row, () {
         ui.press_button(.second, "Back", .back_export, how)
-        ui.press_button(.first, "Download ZIP", .save_export, Parts.Press(is_first = true))
+        ui.button(.first, "Download ZIP", .save_export)
       })
     })
     return
   }
   ui.group(.export_build, () {
-    ui.heading(.headline, 3, "Build a game")
-    ui.controls(.export_targets, "Platform", () {
+    ui.heading(.headline, 3, "Export target")
+    ui.controls(.export_targets, "Export target", () {
       ui.press_button(
-        .for_windows,
-        "Windows",
-        .choose_target(.windows),
-        Parts.Press(is_disabled = model.is_busy, is_chosen = target == .windows),
+        .for_source,
+        "Source",
+        .choose_target(.source),
+        Parts.Press(is_disabled = running, is_chosen = target == .source),
       )
       ui.press_button(
         .for_linux,
         "Linux",
         .choose_target(.linux),
-        Parts.Press(is_disabled = model.is_busy, is_chosen = target == .linux),
+        Parts.Press(is_disabled = running, is_chosen = target == .linux),
+      )
+      ui.press_button(
+        .for_uefi,
+        "UEFI",
+        .choose_target(.uefi),
+        Parts.Press(is_disabled = running, is_chosen = target == .uefi),
       )
       ui.press_button(
         .for_web,
         "Web",
         .choose_target(.web),
-        Parts.Press(is_disabled = model.is_busy, is_chosen = target == .web),
+        Parts.Press(is_disabled = running, is_chosen = target == .web),
+      )
+      ui.press_button(
+        .for_windows,
+        "Windows",
+        .choose_target(.windows),
+        Parts.Press(is_disabled = running, is_chosen = target == .windows),
       )
     })
     if model.exporting.count > 0 {
       ui.group(.export_running, () {
         ui.status(.quiet, model.exporting.shown())
-        if target != .web { ui.button(.second, "Cancel build", .cancel_export) }
+        ui.button(.second, "Cancel build", .cancel_export)
       })
     } else {
       if has_error {
@@ -1858,15 +2197,27 @@ positional fn ways_out(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model) 
             "Build locally in your browser. The ZIP includes launcher.exe and the game files for Windows x86-64."
           }
           linux { "Build locally in your browser. The ZIP includes the launcher and game files for Linux x86-64." }
+          uefi {
+            "Build locally in your browser. An x86-64 PC starts the game from a USB stick, without an operating system."
+          }
+          source { "Download the editable project files as a ZIP. Import them into Workshop to continue development." }
           web { "A playable website with all game files. Upload the extracted ZIP to a web host." }
         })
+        if target == .uefi { ui.paragraph(.quiet, uefi_limits) }
       }
       let action = match target {
         windows { "Build Windows ZIP" }
         linux { "Build Linux ZIP" }
+        uefi { "Build UEFI ZIP" }
         web { "Build web ZIP" }
+        source { "Download source ZIP" }
       }
-      ui.press_button(.first, action, .game_out, Parts.Press(is_disabled = model.is_busy or has_error))
+      ui.press_button(
+        .first,
+        action,
+        if target == .source then Event.sources_out else Event.game_out,
+        Parts.Press(is_disabled = model.is_busy or has_error),
+      )
     }
   })
   ui.group(.export_link, () {
@@ -1878,12 +2229,17 @@ positional fn ways_out(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model) 
   })
   ui.group(.export_source, () {
     ui.group(.ways, () {
-      ui.heading(.headline, 3, "Source files")
-      ui.paragraph(.quiet, "Save a copy you can import into the workshop.")
+      ui.heading(.headline, 3, "GitHub")
+      ui.paragraph(
+        .quiet,
+        if model.connected then "Get changes or publish local edits to your repository."
+            else "Publish this world’s source to a GitHub repository.",
+      )
     })
-    ui.press_button(.second, "Save ZIP", .sources_out, how)
+    ui.press_button(.second, if model.connected then "Sync\u{2026}" else "Publish\u{2026}", .github_out, how)
   })
-  if model.exporting.count == 0 { news_of(&ui, model, "Preparing export\u{2026}") }
+  if model.export_error.count > 0 { ui.status(.wrong, model.export_error.shown()) }
+  if not running { news_of(&ui, model, "Preparing export\u{2026}") }
 }
 
 example {
@@ -1895,48 +2251,95 @@ example {
   count(for i in 0..ui.count where ui.classes[i] == .for_web and ui.parts[i].is_chosen) == 1
   count(for i in 0..ui.count where ui.classes[i] == .first and ui.events[i] == .game_out) == 1
   count(for i in 0..ui.count where ui.classes[i] == .second and ui.events[i] == .link_out) == 1
-  count(for i in 0..ui.count where ui.classes[i] == .second and ui.events[i] == .sources_out) == 1
+  count(for i in 0..ui.count where ui.parts[i].has_event and ui.events[i] == .sources_out) == 0
+  count(for i in 0..ui.count where ui.classes[i] == .second and ui.events[i] == .github_out) == 1
+  count(for i in 0..ui.count where ui.text_of(ui.parts[i].text) == "Publish\u{2026}") == 1
+  hear_connected(model = &model, connected = true)
+  let synced = stack(Parts.Ui(Class, Event, 3000, 458752))
+  ways_out(&synced, model)
+  count(for i in 0..synced.count where synced.text_of(synced.parts[i].text) == "Sync\u{2026}") == 1
   hear_exporting(model = &model, step = "Building")
   let running = stack(Parts.Ui(Class, Event, 3000, 458752))
   ways_out(&running, model)
   not running.short and not running.misplaced
-  count(for i in 0..running.count where running.parts[i].has_event and running.events[i] == .cancel_export) == 0
+  count(for i in 0..running.count where running.parts[i].has_event and running.events[i] == .cancel_export) == 1
+}
+
+// A broken world can still be backed up without compiling it.
+example {
+  let model = stack(Model)
+  hear_line(model = &model, kind = 2, text = "/worlds/ice/ice.puck:3:1: error T011: No\n")
+  error_count(model) == 1
+  model.target == .source
+  let ui = stack(Parts.Ui(Class, Event, 3000, 458752))
+  ways_out(&ui, model)
+  count(for i in 0..ui.count where ui.classes[i] == .for_source and ui.parts[i].is_chosen) == 1
+  count(for i in 0..ui.count where ui.classes[i] == .first
+      and ui.events[i] == .sources_out
+      and not ui.parts[i].is_disabled) == 1
+  count(for i in 0..ui.count where ui.parts[i].has_event and ui.events[i] == .game_out) == 0
+  update(model = &model, event = .sources_out, value = "")
+  model.is_sent and model.is_busy and model.exporting.count == 0
+}
+
+// Who picks UEFI reads what such a game lacks before the build, and who picks another platform does not.
+example {
+  let model = stack(Model)
+  let plain = stack(Parts.Ui(Class, Event, 3000, 458752))
+  ways_out(&plain, model)
+  count(for i in 0..plain.count where plain.text_of(plain.parts[i].text) == uefi_limits) == 0
+  update(model = &model, event = .choose_target(.uefi), value = "")
+  let ui = stack(Parts.Ui(Class, Event, 3000, 458752))
+  ways_out(&ui, model)
+  not ui.short and not ui.misplaced
+  count(for i in 0..ui.count where ui.classes[i] == .for_uefi and ui.parts[i].is_chosen) == 1
+  count(for i in 0..ui.count where ui.text_of(ui.parts[i].text) == uefi_limits) == 1
+  update(model = &model, event = .game_out, value = "")
+  hear_exporting(model = &model, step = "Building")
+  let running = stack(Parts.Ui(Class, Event, 3000, 458752))
+  ways_out(&running, model)
+  count(for i in 0..running.count where running.parts[i].has_event and running.events[i] == .cancel_export) == 1
 }
 
 // The keys that nobody finds by looking, and where the language is told.
 const keys: [[[u8]; 2]] = [
-  ["F1", "All editor commands"],
+  ["F1", "Command palette"],
   ["F2", "Rename a symbol in all files"],
   ["Ctrl+Space", "Complete the word"],
   ["Ctrl+P", "Go to a file"],
-  ["Ctrl+F", "Find, and Ctrl+Shift+F in all files"],
+  ["Ctrl+G", "Go to a line"],
+  ["Ctrl+F", "Find in file"],
+  ["Ctrl+Shift+F", "Find in all files"],
+  ["Ctrl+Shift+M", "Show problems"],
   ["F8", "Go to the next problem"],
-  ["F6", "Pause or resume. From the game it also leads back to the code"],
+  ["F6", "Pause or resume and return to code"],
 ]
 
 positional fn help_of(ui: &Parts.Ui(Class, Event, 3000, 458752)) {
-  ui.group(.form, () {
-    head_of(&ui, "Help", false)
-    ui.paragraph(.quiet, "Changes go into the game as you type, and it keeps its state. Press Restart to start over.")
-    ui.group(.ways, () {
-      for n in 0..length(keys) {
-        ui.group(.row, () {
-          ui.text(.key, keys[n][0])
-          ui.text(.half, keys[n][1])
-        })
-      }
-    })
-    ui.group(.row, () {
-      ui.link(.link, "How to make a world", SiteLooks.guide, false)
-      ui.link(.link, "Language reference", SiteLooks.language, false)
-    })
+  ui.group(.row, () {
+    ui.heading(.headline, 2, "Help")
+    ui.button(.sheet_close, "Close", .close_sheet)
   })
+  ui.group(.ways, () {
+    ui.link(.link, "How to make a world", SiteLooks.guide, false)
+    ui.link(.link, "Language reference", SiteLooks.language, false)
+  })
+  ui.group(.ways, () {
+    ui.heading(.headline, 3, "Keyboard shortcuts")
+    for n in 0..length(keys) {
+      ui.group(.row, () {
+        ui.text(.half, keys[n][1])
+        ui.text(.key, keys[n][0])
+      })
+    }
+  })
+  ui.paragraph(.quiet, "Your game keeps its state as you edit. Use Restart to start over.")
 }
 
 positional fn title_of(front: [u8], model: Model, to: &Parts.Written(96)) -> [u8] {
   let text = stack(Texts.Writer(to = stack([u8; 96])))
   text.write(front)
-  text.write(Texts.last_part(model.panel.file.shown(), '/'))
+  text.write(Texts.last_part(model.from.shown(), '/'))
   to.set(text.shortened())
   return to.shown()
 }
@@ -1966,15 +2369,14 @@ positional fn name_form(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model,
       ui.label(.label, () {
         ui.text(none, "Name")
         ui.field(.field, .name, how)
+        // Copy and rename can share the same open dialog, so autofocus alone misses the transition.
+        if model.dialog == .name_file { ui.focus_by(1) }
       })
       if let wrong = model.wrong { ui.status(.wrong, SiteNames.told(wrong)) }
       news_of(&ui, model, "One moment\u{2026}")
       ui.group(.buttons, () {
         ui.press_send(.first, yes, Parts.Press(is_disabled = model.is_busy or model.wrong != none))
         ui.button(.second, "Cancel", .close)
-        if model.dialog == .name_file and has(model.panel.files.shown(), "\n") {
-          ui.group(.end, () { ui.button(.risky, "Delete", .ask(.delete_file)) })
-        }
       })
     })
   })
@@ -1998,16 +2400,22 @@ positional fn sure(ui: &Parts.Ui(Class, Event, 3000, 458752), model: Model, titl
 // What a world takes before it begins.
 positional fn question_of(ui: &Parts.Ui(Class, Event, 3000, 458752), own: Panel.Model) {
   let has_no = own.no.shown() != ""
-  // Escape says nothing, so whoever is asked has to answer.
-  ui.dialog(.dialog, "Before the world begins", .panel(.nothing), () {
+  let data = own.field_count > 0
+  let title = if data then "World data" else "Before the world begins"
+  let close: Event = if has_no then .panel(.refuse) else .panel(.nothing)
+  ui.dialog(.dialog, title, close, () {
     ui.form(.form, "", .panel(.answer), () {
+      if data {
+        ui.heading(none, 2, title)
+        if has_no { ui.press_button(none, "\u{d7}", close, Parts.Press(label = "Close", tip = "Close")) }
+      }
       ui.paragraph(none, own.question.shown())
       for n in 0..own.field_count {
         let name = own.fields[n].name.shown()
         ui.group(.row, () {
           ui.text(.name, name)
           ui.file(.half, none, name, name, "")
-          let words = Parts.Field(value = own.fields[n].words.shown(), hint = "or words", label = name)
+          let words = Parts.Field(value = own.fields[n].words.shown(), hint = "Or enter text", label = name)
           ui.field(.half, .panel(.words(n)), words)
         })
       }

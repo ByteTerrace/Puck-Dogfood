@@ -48,6 +48,11 @@ export enum Class: u8 {
   panes = 68 map = 69 map_sheet = 70 map_sight = 71
   bar_plain = 72 bar_comment = 73 bar_text = 74 bar_word = 75 bar_type = 76 bar_call = 77
   bar_wrong = 78 bar_warning = 79 bar_found = 80
+  info = 81 info_top = 82 info_body = 83 info_actions = 84 info_action = 85 info_origin = 86
+  info_code = 87 info_word = 88 info_error = 89 info_warning = 90 info_small = 91 info_short_body = 92
+  status_action = 93 palette = 94 prompt = 95 choice = 96 shortcut = 97 pick_head = 98 guidance = 99 ready = 100
+  pick_close = 101 pick_foot = 102 issue_rows = 103 issue = 104 issue_error = 105 issue_warning = 106 issue_note = 107
+  issue_location = 108 submit = 109 invalid = 110 issue_meta = 111
 }
 
 // A card with words that is at most so high.
@@ -64,6 +69,23 @@ positional fn card_of(most: Styles.Length) -> Styles.Style {
     border = .line,
     border_width = 1,
     round = .px(4),
+    shadow = .high,
+  )
+}
+
+// Keep the actions in sight while the author scrolls a long declaration.
+positional fn info_style(high: Styles.Length) -> Styles.Style {
+  return Styles.Style(
+    flow = .column,
+    most_height = high,
+    overflow = if high == .auto then .scrolled else .cut,
+    size = small_size,
+    line = 1.5,
+    face = .text,
+    background = .surface,
+    border = .line,
+    border_width = 1,
+    round = .rem(0.5),
     shadow = .high,
   )
 }
@@ -85,6 +107,21 @@ const small_size: Styles.Length = .rem(0.8125)
 const quiet_ink: Styles.Paint = .pair(Styles.Shade(0x6B6478, 0x9A92A8))
 const plain_button: Styles.Look = Styles.Look(background = .soft)
 const quiet_button: Styles.Look = Styles.Look(color = .text, background = .soft)
+
+positional fn panel_style(wide: Styles.Length) -> Styles.Style {
+  return Styles.Style(
+    width = wide,
+    most_width = .percent(96),
+    padding = Styles.all(.rem(1)),
+    size = .rem(0.875),
+    color = .text,
+    background = .surface,
+    border = .line,
+    border_width = 1,
+    round = .px(12),
+    shadow = .high,
+  )
+}
 
 export const styles: [Styles.Style; Class] = [
   frame = Styles.Style(flow = .column, height = .percent(100), size = small_size, color = .text, background = .surface),
@@ -148,15 +185,16 @@ export const styles: [Styles.Style; Class] = [
   ),
   card = card_of(.rem(18)),
   card_code = Styles.Style(face = .code, blanks = .kept),
-  card_text = Styles.Style(blanks = .kept),
+  card_text = Styles.Style(is_rigid = true, face = .text, blanks = .kept),
   foot = Styles.Style(
     flow = .row,
     wraps = true,
     align = .center,
-    gap = .rem(0.375),
+    gap = .rem(0.125),
     is_rigid = true,
     padding = Styles.sides(.rem(0.1875), .rem(0.375)),
-    background = .page,
+    size = .rem(0.8125),
+    background = .surface,
   ),
   touch = Styles.Style(
     flow = .row,
@@ -190,20 +228,10 @@ export const styles: [Styles.Style; Class] = [
     round = .px(4),
     wide = Styles.Change(with_mouse = true, size = small_size),
   ),
-  news = Styles.Style(grows = 1, width = .rem(8), overflow = .cut, blanks = .whole, color = .quiet),
-  dialog = Styles.Style(
-    width = .rem(40),
-    padding = Styles.all(.rem(0.75)),
-    size = small_size,
-    color = .text,
-    background = .surface,
-    border = .line,
-    border_width = 1,
-    round = .px(6),
-    shadow = .high,
-  ),
-  form = Styles.Style(flow = .column, gap = .rem(0.5)),
-  rows = Styles.Style(flow = .column, height = .rem(20), overflow = .scrolled),
+  news = Styles.Style(grows = 1, width = .px(0), overflow = .cut, blanks = .whole, color = .quiet),
+  dialog = panel_style(.rem(29)),
+  form = Styles.Style(flow = .column, gap = .rem(0.75)),
+  rows = Styles.Style(flow = .column, height = .rem(22.5), most_height = .window(48), overflow = .scrolled),
   note = Styles.Style(color = .quiet),
   wrong_button = Styles.Style(
     is_rigid = true,
@@ -220,7 +248,7 @@ export const styles: [Styles.Style; Class] = [
   current = Styles.Style(lean = .end, color = .text),
   empty = Styles.Style(padding = Styles.all(.rem(1)), color = .quiet),
   dots = Styles.Style(color = quiet_ink, background = .soft, round = .px(3)),
-  title = Styles.Style(weight = .bold),
+  title = Styles.Style(size = .rem(1), weight = .semibold),
   chord = Styles.Style(face = .code, color = .quiet),
   comment = ink(0x6B6478, 0x9A92A8),
   doc = ink(0x4A6B4E, 0x93B79A),
@@ -275,7 +303,147 @@ export const styles: [Styles.Style; Class] = [
   bar_call = bar(0x9FACD0, 0x5C6488),
   bar_wrong = Styles.Style(background = .danger),
   bar_warning = Styles.Style(background = .pair(Styles.Shade(0x8A5A00, 0xE3B45C))),
-  bar_found = Styles.Style(background = .pair(Styles.Shade(0xFFCB6B, 0x8A6A1E)))
+  bar_found = Styles.Style(background = .pair(Styles.Shade(0xFFCB6B, 0x8A6A1E))),
+  info = info_style(.percent(100)),
+  info_small = info_style(.auto),
+  info_short_body = Styles.Style(
+    flow = .column,
+    gap = .rem(0.5),
+    is_rigid = true,
+    padding = Styles.sides(.rem(0.625), .rem(0.875)),
+    color = .text,
+  ),
+  info_top = Styles.Style(
+    flow = .row,
+    align = .center,
+    gap = .rem(0.5),
+    is_rigid = true,
+    padding = Styles.sides(.rem(0.25), .rem(0.625)),
+    size = .rem(0.75),
+    color = .quiet,
+    background = .raised,
+  ),
+  info_origin = Styles.Style(grows = 1, least_width = .px(0), weight = .semibold),
+  info_body = Styles.Style(
+    flow = .column,
+    gap = .rem(0.5),
+    padding = Styles.sides(.rem(0.625), .rem(0.875)),
+    overflow = .scrolled,
+    color = .text,
+  ),
+  info_code = Styles.Style(is_rigid = true, size = .rem(0.875), face = .code, blanks = .kept),
+  info_word = Styles.Style(face = .code, color = .accent),
+  info_actions = Styles.Style(
+    flow = .row,
+    wraps = true,
+    align = .center,
+    gap = .rem(0.125),
+    is_rigid = true,
+    padding = Styles.sides(.rem(0.25), .rem(0.375)),
+    background = .raised,
+  ),
+  info_action = Styles.Style(
+    padding = Styles.sides(.rem(0.1875), .rem(0.5)),
+    weight = .medium,
+    color = .accent,
+    round = .px(4),
+    hover = plain_button,
+  ),
+  info_error = Styles.Style(grows = 1, weight = .semibold, color = .danger),
+  info_warning = Styles.Style(grows = 1, weight = .semibold, color = .pair(Styles.Shade(0x8A5A00, 0xE3B45C))),
+  status_action = Styles.Style(
+    is_rigid = true,
+    padding = Styles.sides(.rem(0.25), .rem(0.5)),
+    color = .quiet,
+    round = .px(4),
+    hover = Styles.Look(color = .text, background = .raised),
+  ),
+  palette = panel_style(.rem(39)),
+  pick_head = Styles.Style(flow = .row, align = .center, gap = .rem(0.75)),
+  pick_close = Styles.Style(
+    is_rigid = true,
+    width = .rem(2),
+    height = .rem(2),
+    size = .rem(1.375),
+    color = .quiet,
+    round = .px(6),
+    hover = Styles.Look(color = .text, background = .raised),
+  ),
+  pick_foot = Styles.Style(
+    flow = .gone,
+    wraps = true,
+    align = .center,
+    gap = .rem(0.375),
+    wide = Styles.Change(with_mouse = true, flow = .row),
+  ),
+  issue_meta = Styles.Style(flow = .row, wraps = true, align = .center, gap = .rem(0.625)),
+  issue_rows = Styles.Style(
+    flow = .column,
+    gap = .rem(0.25),
+    least_height = .rem(4.125),
+    most_height = .window(48),
+    overflow = .scrolled,
+  ),
+  issue = Styles.Style(
+    flow = .column,
+    gap = .rem(0.25),
+    is_rigid = true,
+    padding = Styles.sides(.rem(0.625), .rem(0.75)),
+    round = .px(7),
+    hover = Styles.Look(background = .raised),
+    chosen = Styles.Look(background = .soft),
+  ),
+  issue_error = Styles.Style(size = small_size, weight = .semibold, color = .danger),
+  issue_warning = Styles.Style(size = small_size, weight = .semibold, color = .pair(Styles.Shade(0x8A5A00, 0xE3B45C))),
+  issue_note = Styles.Style(size = small_size, weight = .semibold, color = .good),
+  issue_location = Styles.Style(size = .rem(0.75), face = .code, color = .quiet),
+  submit = Styles.Style(
+    is_rigid = true,
+    least_width = .rem(4.5),
+    padding = Styles.sides(.rem(0.625), .rem(1)),
+    weight = .semibold,
+    color = .on_accent,
+    background = .accent,
+    round = .px(6),
+    hover = Styles.Look(background = .accent_strong),
+    disabled = Styles.Look(color = .quiet, background = .raised),
+  ),
+  invalid = Styles.Style(size = small_size, color = .danger),
+  prompt = Styles.Style(
+    width = .percent(100),
+    least_width = .px(0),
+    padding = Styles.sides(.rem(0.625), .rem(0.75)),
+    size = .rem(1),
+    background = .page,
+    border = .line,
+    border_width = 1,
+    round = .px(6),
+    wide = Styles.Change(with_mouse = true, size = .rem(0.875)),
+  ),
+  choice = Styles.Style(
+    flow = .row,
+    align = .center,
+    gap = .rem(0.5),
+    is_rigid = true,
+    least_height = .rem(2.5),
+    padding = Styles.sides(.rem(0.375), .rem(0.625)),
+    round = .px(6),
+    hover = Styles.Look(background = .raised),
+    chosen = Styles.Look(background = .soft),
+  ),
+  shortcut = Styles.Style(
+    is_rigid = true,
+    padding = Styles.sides(.rem(0.125), .rem(0.375)),
+    size = .rem(0.75),
+    face = .code,
+    color = .quiet,
+    background = .page,
+    border = .line,
+    border_width = 1,
+    round = .px(4),
+  ),
+  guidance = Styles.Style(size = .rem(0.8125), color = .quiet),
+  ready = Styles.Style(is_rigid = true, padding = Styles.sides(.rem(0.125), .rem(0.375)), color = .good)
 ]
 
 // The class of each tint.
@@ -354,27 +522,27 @@ positional struct Way {
 const ways: [Way] = [
   (.commands, "Show all commands", "F1", .f1, 0, .none),
   (.commands, "", "", .none, 'p', .command | .shift),
-  (.files, "Go to a file", "Ctrl+P", .none, 'p', .command),
-  (.symbols, "Go to a name in this file", "Ctrl+Shift+O", .none, 'o', .command | .shift),
-  (.all_symbols, "Go to a name in any file", "Ctrl+J", .none, 'j', .command),
-  (.line, "Go to a line", "Ctrl+G", .none, 'g', .command),
-  (.definition, "Go to where the name is declared", "F12", .f12, 0, .none),
-  (.references, "Show where the name is used", "Shift+F12", .f12, 0, .shift),
-  (.rename, "Rename everywhere", "F2", .f2, 0, .none),
-  (.explain, "Explain the name at the caret", "Ctrl+K", .none, 'k', .command),
+  (.files, "Go to file", "Ctrl+P", .none, 'p', .command),
+  (.symbols, "Go to symbol in file", "Ctrl+Shift+O", .none, 'o', .command | .shift),
+  (.all_symbols, "Go to symbol in workspace", "Ctrl+J", .none, 'j', .command),
+  (.line, "Go to line", "Ctrl+G", .none, 'g', .command),
+  (.definition, "Go to definition", "F12", .f12, 0, .none),
+  (.references, "Find all references", "Shift+F12", .f12, 0, .shift),
+  (.rename, "Rename symbol", "F2", .f2, 0, .none),
+  (.explain, "Show hover information", "Ctrl+K", .none, 'k', .command),
   (.offers, "Complete the word", "Ctrl+Space", .none, ' ', .command),
   (.offers, "", "", .none, ' ', .control),
-  (.signature, "Show what the call takes", "Ctrl+Shift+Space", .none, ' ', .command | .shift),
-  (.fix, "Show fixes for this place", "Ctrl+.", .none, '.', .command),
-  (.fix_all, "Make all sure fixes", "", .none, 0, .none),
+  (.signature, "Show signature help", "Ctrl+Shift+Space", .none, ' ', .command | .shift),
+  (.fix, "Quick fix", "Ctrl+.", .none, '.', .command),
+  (.fix_all, "Apply all safe fixes", "", .none, 0, .none),
   (.problems, "Show all problems", "Ctrl+Shift+M", .none, 'm', .command | .shift),
   (.next_problem, "Go to the next problem", "F8", .f8, 0, .none),
-  (.last_problem, "Go to the problem before", "Shift+F8", .f8, 0, .shift),
+  (.last_problem, "Go to previous problem", "Shift+F8", .f8, 0, .shift),
   (.try_here, "Run the test at the caret", "Ctrl+Alt+Enter", .enter, 0, .command | .alt),
   (.try_all, "Run all tests of this file", "", .none, 0, .none),
-  (.tries, "Run the tests at each save, or stop that", "", .none, 0, .none),
+  (.tries, "Toggle tests on save", "", .none, 0, .none),
   (.save, "Save", "Ctrl+S", .none, 's', .command),
-  (.format, "Bring the text into form", "Shift+Alt+F", .none, 'f', .alt | .shift),
+  (.format, "Format Document", "Shift+Alt+F", .none, 'f', .alt | .shift),
   (.find, "Find", "Ctrl+F", .none, 'f', .command),
   (.replace, "Find and replace", "Ctrl+H", .none, 'h', .command),
   (.replace, "", "", .none, 'f', .command | .alt),
@@ -384,7 +552,7 @@ const ways: [Way] = [
   (.undo, "Undo", "Ctrl+Z", .none, 'z', .command),
   (.redo, "Redo", "Ctrl+Y", .none, 'y', .command),
   (.redo, "", "", .none, 'z', .command | .shift),
-  (.comment, "Make a comment of the lines, or undo that", "Ctrl+/", .none, '/', .command),
+  (.comment, "Toggle line comment", "Ctrl+/", .none, '/', .command),
   (.tab, "Indent the lines", "Ctrl+]", .none, ']', .command),
   (.untab, "Take an indent away", "Shift+Tab", .tab, 0, .shift),
   (.untab, "", "", .none, '[', .command),
@@ -406,7 +574,7 @@ const ways: [Way] = [
   (.unfold, "Unfold here", "Ctrl+Alt+Right", .right, 0, .command | .alt),
   (.fold_all, "Fold everything", "", .none, 0, .none),
   (.unfold_all, "Unfold everything", "", .none, 0, .none),
-  (.map, "Show the whole text at the side, or stop that", "", .none, 0, .none),
+  (.map, "Toggle minimap", "", .none, 0, .none),
   (.restart, "Restart the language server", "", .none, 0, .none),
   (.home, "", "", .home, 0, .none),
   (.select_home, "", "", .home, 0, .shift),
@@ -484,6 +652,7 @@ export struct Model {
   has_focus: bool = false
   /// Whether the text is saved once it is in form.
   is_saving: bool = false
+  pending_format: EditorWires.Asked? = none  /// A Format command while the language server starts.
   saves_asked: u32 = 0
   /// Whether an event is on its way for what the page told.
   goes_on: bool = false
@@ -513,7 +682,7 @@ export enum Event {
   gather(u32) change_files
   try_block(u32) fold_at(u32)
   settle(u32) refresh(u32) moved(u32) save_late(u32) forgive
-  card_rested
+  card_rested card_more card_go(EditorWires.What)
   map_seen map_hit
   added copied drop_carets motion(Motion)
 }
@@ -532,7 +701,8 @@ export struct Motion { how: EditorMoves.Move = .left selects: bool = false }
 ///   begins again when it hears this once more.
 /// - `sets`: the user changed the settings, which are `text` now. [hear_settings] takes them back another day.
 /// - `shows`: the editor shows this `file` now, since the user went there.
-export enum Saying { starts server edited saved wants shows gathers sets }
+/// - `diagnostics`: the current problems in compiler text format, including an empty list after a correction.
+export enum Saying { starts server edited saved wants shows gathers sets diagnostics }
 export struct Said { what: Saying file: [u8] = "" text: [u8] = "" }
 
 // ---- What the page tells
@@ -549,6 +719,7 @@ positional fn open_event(model: &Model) {
   model.sets = false
   model.wants.set("")
   model.tells = 0
+  model.desk.problems_changed = false
 }
 
 // Has an event come for what the page told.
@@ -568,6 +739,7 @@ export fn hear_show(model: &Model, file: [u8], text: [u8], fixed: bool, do: &Req
   }
   model.desk.documents[n].is_edited = false
   if n != model.desk.now or model.shows == 0 { show(&model, n) }
+  model.desk.problems_changed = true
   seek(&model, false)
   model.aids.is_stale = true
   go_on(&model, &do)
@@ -652,6 +824,7 @@ export fn hear_up(model: &Model, do: &Requests.Wants(Event)) {
 export fn hear_down(model: &Model, why: [u8]) {
   open_event(&model)
   model.desk.server = .ended
+  model.pending_format = none
   model.aids.work.set("")
   model.aids.close_cards()
   model.downs = min(model.downs + 1, most_downs)
@@ -719,6 +892,7 @@ positional fn turned(model: &Model, at: u32) {
 /// Takes the settings as lines with a name, a blank and a value, as [Saying.sets] tells them:
 ///
 /// - `tries yes` or `tries no`: whether saving a file runs its tests.
+/// - `hover expanded` or `hover compact`: how a declaration opens. The page keeps this preference.
 /// - `map yes` or `map no`: whether a picture of the whole text is beside it.
 /// - `program <path>`: a folder or file of the program that the files belong to, as `puckc check` takes it. May repeat.
 ///   The next server hears of it.
@@ -732,6 +906,10 @@ export fn hear_settings(model: &Model, all: [u8]) {
     let line = lines.read_part('\n')
     let name = line[0..Texts.end_of_part(line, ' ')]
     let value = line[length(name) + 1..] else ""
+    if name == "hover" and (value == "compact" or value == "expanded") {
+      model.aids.compact_cards = value == "compact"
+      model.aids.card_open = not model.aids.compact_cards
+    }
     if name == "map" { model.has_map = value != "no" }
     if name == "tries" { model.desk.tries_on_save = value != "no" }
     if name == "program" { programs.write(value) programs.write("\n") }
@@ -748,6 +926,74 @@ export fn hear_go(model: &Model, file: [u8], line: u32, column: u32, do: &Reques
 
 /// Gives the text the focus.
 export fn hear_focus(model: &Model) { model.focuses = wrap(model.focuses + 1) }
+
+/// Open the same lists from the page as from the editor's own keys.
+export fn hear_picker(model: &Model, list: [u8], do: &Requests.Wants(Event)) {
+  if list == "commands" { act(&model, .commands, &do) }
+  if list == "files" { act(&model, .files, &do) }
+}
+
+example {
+  let model = stack(Model)
+  let do = stack(Requests.Wants(Event))
+  hear_picker(model = &model, list = "commands", do = &do)
+  model.aids.pick == .commands and model.aids.rows.shown_count > 0
+  let row = model.aids.rows.chosen_row() else EditorLists.Row()
+  row.sort == u8(Command.files)
+  does(&model, .query, "minimap")
+  model.aids.rows.shown_count == 1
+  does(&model, .pick_take, "")
+  not model.has_map and model.aids.pick == .none and is_said(model, .sets, "map no")
+  hear_settings(model = &model, all = "map yes\n")
+  model.has_map
+}
+
+/// Runs a symbol command where the user opened a menu. With a keyboard menu the [cell] is empty and the caret decides.
+/// A pointer can be inside a selection, far from either of its ends.
+export fn hear_symbol(model: &Model, command: [u8], cell: [u8], do: &Requests.Wants(Event)) {
+  open_event(&model)
+  let one = &shown(&model)[0] else { return }
+  model.aids.close_cards()
+  var at = one.text.selection.caret
+  if cell != "" {
+    let place = place_at(&model, cell) else {
+      model.aids.say("There is no name here")
+      return
+    }
+    at = place
+  }
+  if command == "rename" {
+    if one.is_fixed { model.aids.say("This file can only be read") return }
+    ask_place(&model, .prepare, at)
+  } else if command == "definition" {
+    ask_place(&model, .definition, at)
+  } else if command == "references" {
+    ask_place(&model, .references, at)
+  } else {
+    return
+  }
+  go_on(&model, &do)
+}
+
+example {
+  let model = stack(Model)
+  let do = stack(Requests.Wants(Event))
+  hear_show(model = &model, file = "/a.puck", text = "module A\nfn turn() { }\n", fixed = false, do = &do)
+  goes_on(&model)
+  does(&model, .selected, "7 7")
+  hear_up(model = &model, do = &do)
+  goes_on(&model)
+  hear_body(&model, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{}}}", &do)
+  goes_on(&model)
+  hear_symbol(model = &model, command = "rename", cell = "4 1 1 1", do = &do)
+  goes_on(&model)
+  is_said(model, .server, "textDocument/prepareRename") and is_said(model, .server, "\"line\":1,\"character\":4")
+  hear_symbol(model = &model, command = "rename", cell = "", do = &do)
+  goes_on(&model)
+  is_said(model, .server, "\"line\":0,\"character\":7")
+  hear_symbol(model = &model, command = "rename", cell = "80 0 1 1", do = &do)
+  not is_said(model, .server, "textDocument/prepareRename")
+}
 
 // ---- Events
 
@@ -779,6 +1025,12 @@ positional fn reveal(model: &Model, lines: u32) {
 
 export fn update(model: &Model, event: Event, value: [u8], do: &Requests.Wants(Event)) {
   open_event(&model)
+  // The marks up to the lines in sight and the caret hold behind an edit there, so showing it does not go through all
+  // before it.
+  if let one = &shown(&model)[0] {
+    let last = one.folds.line_of(sat(model.top + model.lines))
+    EditorTints.settle(&one.text, max(last, one.text.line_at(one.text.selection.caret)))
+  }
   let was = version_of(model)
   let at = model.desk.now
   match event {
@@ -787,6 +1039,10 @@ export fn update(model: &Model, event: Event, value: [u8], do: &Requests.Wants(E
     selected { selected(&model, value, &do) }
     scrolled {
       if let cells = Parts.cells_of(value) {
+        if model.aids.from_pointer and (model.top != sat(u32(cells.line)) or model.left != sat(u32(cells.column))) {
+          model.aids.close_hover()
+          model.is_on_card = false
+        }
         model.top = sat(u32(cells.line))
         model.left = sat(u32(cells.column))
         model.lines = max(cells.lines, 1)
@@ -802,7 +1058,12 @@ export fn update(model: &Model, event: Event, value: [u8], do: &Requests.Wants(E
       let one = &shown(&model)[0] else { return }
       let cells = Parts.cells_of(value) else { return }
       let rows = one.folds.rows(one.text.line_count())
-      let row = map_first(model, rows) + i64(cells.line)
+      let row = clamp(map_first(model, rows) + i64(cells.line), 0, i64(sat(rows - 1)))
+      let to = one.text.line(one.folds.line_of(u32(row))).from
+      EditorCarets.drop(&model.desk)
+      one.text.select(to, to)
+      model.aids.close_cards()
+      hear_focus(model = &model)
       model.look_row = u32(clamp(row - model.lines / 2, 0, i64(sat(rows - model.lines))))
       model.looks = max(wrap(model.looks + 1), 1)
     }
@@ -856,7 +1117,7 @@ export fn update(model: &Model, event: Event, value: [u8], do: &Requests.Wants(E
       // The server knows more names than the list has room for, so it looks for them itself.
       if model.aids.pick == .all_symbols { ask_symbols(&model, false) }
     }
-    close { model.aids.pick = .none model.aids.question = .none }
+    close { model.aids.pick = .none model.aids.question = .none hear_focus(model = &model) }
     answer { model.aids.answer.set(value) }
     send { send(&model) }
     seek { model.finder.query.text.set(value) seek(&model, true) }
@@ -894,18 +1155,36 @@ export fn update(model: &Model, event: Event, value: [u8], do: &Requests.Wants(E
     moved(nth) { if nth == model.moves { caret_rested(&model) } }
     // The server did not bring the text into form for a while, so it is saved as it is.
     save_late(nth) { if model.is_saving and nth == model.saves_asked { save(&model) } }
+    card_more { model.aids.card_open = not model.aids.card_open }
+    card_go(what) {
+      if model.aids.has_card {
+        let place = model.aids.card_span.from
+        model.aids.close_cards()
+        ask_place(&model, what, place)
+      }
+    }
     // The card stays while the pointer is on it.
     card_rested {
       if value != "" {
         model.is_on_card = true
       } else if model.is_on_card {
         model.is_on_card = false
-        model.aids.has_card = false
+        model.aids.close_hover()
       }
     }
   }
   if at == model.desk.now and version_of(model) != was { edited(&model, &do) }
   close_event(&model, &do)
+}
+
+example {
+  let model = stack(Model(map_lines = 20, lines = 10))
+  let do = stack(Requests.Wants(Event))
+  hear_show(model = &model, file = "/a.puck", text = "one\ntwo\nthree\nfour", fixed = false, do = &do)
+  does(&model, .map_hit, "0 2 1 1")
+  model.desk.documents[0].text.selection.caret == 8
+  does(&model, .map_hit, "0 100 1 1")
+  model.desk.documents[0].text.selection.caret == 14
 }
 
 positional fn starts_again(model: &Model) {
@@ -917,7 +1196,7 @@ positional fn starts_again(model: &Model) {
 // Starts what follows an edit of the shown text.
 positional fn edited(model: &Model, do: &Requests.Wants(Event)) {
   model.edits = wrap(model.edits + 1)
-  model.aids.has_card = false
+  model.aids.close_hover()
   model.aids.is_stale = true
   if model.finder.is_on { seek(&model, false) }
   // The page hears of it a moment after the last key.
@@ -967,9 +1246,35 @@ positional fn close_event(model: &Model, do: &Requests.Wants(Event)) {
     aids.say("The language server lost track of the text. Start it again with the list of commands")
   }
   desk.flush()
-  if model.has_focus and desk.server == .none {
+  if (model.has_focus or aids.hover_at != none) and desk.server == .none {
     desk.server = .starts
     model.starts = true
+  }
+  if let request = model.pending_format {
+    let n = desk.now
+    if n != request.document
+        or n >= EditorDesks.most_documents
+        or version_of(model) != request.version
+        or desk.documents[n].is_fixed {
+      model.pending_format = none
+      aids.say("Formatting canceled because the document changed")
+    } else if desk.server == .ready {
+      model.pending_format = none
+      let id = desk.wire.next_id
+      ask_form(&model)
+      if desk.wire.next_id == id { aids.say("The formatter could not open this file") }
+    } else if desk.server == .ended {
+      model.pending_format = none
+    }
+  }
+  // When the first hover starts the server, wait for it to open the file before asking.
+  if desk.server == .ready {
+    if let at = aids.hover_at {
+      aids.hover_at = none
+      let id = desk.wire.next_id
+      desk.ask_at(.hover, "textDocument/hover", at, "")
+      if desk.wire.next_id != id { aids.hover_id = id }
+    }
   }
   model.is_said = true
 }
@@ -1046,7 +1351,7 @@ positional fn selected(model: &Model, value: [u8], do: &Requests.Wants(Event)) {
   if anchor == caret and (row < model.top or row >= sat(model.top + model.lines)) { reveal(&model, 1) }
   if not EditorSnippets.is_at_stop(&model.desk) { model.desk.stop_count = 0 }
   if model.aids.is_offering { EditorAids.filter_offers(&model.desk, &model.aids) }
-  model.aids.has_card = false
+  model.aids.close_hover()
   model.moves = wrap(model.moves + 1)
   do.after(120, .moved(model.moves))
 }
@@ -1114,18 +1419,63 @@ positional fn copied(model: &Model, cuts: bool) {
 positional fn rested(model: &Model, value: [u8]) {
   let one = &shown(&model)[0] else { return }
   let at = place_at(&model, value) else {
-    if not model.is_on_card { model.aids.has_card = false }
+    if not model.is_on_card { model.aids.close_hover() }
     return
   }
   model.is_on_card = false
   let word = EditorKeys.word_at(one.text, at)
   if model.aids.has_card and model.aids.card_span == word { return }
-  model.aids.has_card = false
   explain(&model, at)
+  model.aids.from_pointer = true
+}
+
+// The server can answer after the pointer has gone away. Only the current word may show a card.
+example {
+  let model = stack(Model)
+  let do = stack(Requests.Wants(Event))
+  hear_show(model = &model, file = "/a.puck", text = "module A\n", fixed = false, do = &do)
+  goes_on(&model)
+  does(&model, .rested, "7 0 1 1")
+  model.starts and model.aids.hover_at == 7
+  hear_up(model = &model, do = &do)
+  goes_on(&model)
+  hear_body(&model, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{}}}", &do)
+  goes_on(&model)
+  is_said(model, .server, "textDocument/hover") and model.aids.hover_id == 2
+  let reply = "{\"result\":{\"contents\":{\"value\":\"A\"},\"range\":{\"start\":{\"character\":7},\"end\":{\"character\":8}}},\"id\":"
+  let body = stack(Texts.Writer(to = stack([u8; 256])))
+  body.write(reply)
+  body.write("2}")
+  does(&model, .rested, "")
+  hear_body(&model, body.shortened(), &do)
+  not model.aids.has_card
+  does(&model, .rested, "7 0 1 1")
+  let next = stack(Texts.Writer(to = stack([u8; 256])))
+  next.write(reply)
+  next.write("3}")
+  hear_body(&model, next.shortened(), &do)
+  model.aids.has_card and model.aids.card_span.from == 7 and model.aids.card_open
+  does(&model, .card_more, "")
+  not model.aids.card_open and not model.aids.compact_cards
+  hear_settings(model = &model, all = "hover compact\n")
+  does(&model, .offer_close, "")
+  does(&model, .rested, "7 0 1 1")
+  let compact = stack(Texts.Writer(to = stack([u8; 256])))
+  compact.write(reply)
+  compact.write("4}")
+  hear_body(&model, compact.shortened(), &do)
+  model.aids.has_card and not model.aids.card_open
+  hear_settings(model = &model, all = "hover expanded\n")
+  model.aids.card_open and not model.aids.compact_cards
+  does(&model, .card_go(.definition), "")
+  not model.aids.has_card and is_said(model, .server, "\"character\":7")
 }
 
 // Shows what is wrong at a place, and asks for what the name there means.
 positional fn explain(model: &Model, at: u32) {
+  model.aids.close_hover()
+  model.aids.from_pointer = false
+  model.aids.card_grade = .none
   let n = model.desk.now
   let one = &shown(&model)[0] else { return }
   let w = stack(Texts.Writer(to = stack([u8; 4096])))
@@ -1133,6 +1483,8 @@ positional fn explain(model: &Model, at: u32) {
     let it = model.desk.problems[k]
     if it.document != n or at < it.span.from or at > it.span.from + u64(it.span.bytes) { continue }
     if w.used > 0 { w.write("\n\n") }
+    let wave = EditorPictures.wave_of(it.grade)
+    if u8(wave) > u8(model.aids.card_grade) { model.aids.card_grade = wave }
     w.write(model.desk.words_of(it))
   }
   let word = EditorKeys.word_at(one.text, at)
@@ -1142,7 +1494,7 @@ positional fn explain(model: &Model, at: u32) {
     model.aids.has_card = true
     return
   }
-  if word.bytes > 0 { model.desk.ask_at(.hover, "textDocument/hover", at, "") }
+  if word.bytes > 0 and model.desk.server != .ended { model.aids.hover_at = at }
 }
 
 positional fn ask_place(model: &Model, what: EditorWires.What, at: u32) {
@@ -1182,7 +1534,7 @@ positional fn act(model: &Model, what: Command, do: &Requests.Wants(Event)) {
     aids.rows.clear()
     aids.query.set("")
     for way in ways {
-      if way.title == "" { continue }
+      if way.title == "" or way.command == .commands { continue }
       aids.rows.add(way.title, way.shown, "", EditorLists.Row(sort = u8(way.command)))
     }
     aids.rows.filter("")
@@ -1284,7 +1636,7 @@ positional fn act(model: &Model, what: Command, do: &Requests.Wants(Event)) {
     }
     offers { EditorAids.ask_offers(&desk, &aids) }
     signature { EditorAids.ask_signature(&desk) }
-    explain { explain(&model, caret) }
+    explain { reveal(&model, 3) explain(&model, caret) }
     definition { ask_place(&model, .definition, caret) }
     references { ask_place(&model, .references, caret) }
     rename { ask_place(&model, .prepare, caret) }
@@ -1293,7 +1645,12 @@ positional fn act(model: &Model, what: Command, do: &Requests.Wants(Event)) {
     problems { EditorAids.list_problems(&desk, &aids) }
     try_here { EditorAids.ask_trial(&desk, &aids, caret) }
     try_all { EditorAids.ask_trial(&desk, &aids, EditorDesks.nowhere) }
-    format { ask_form(&model) }
+    format {
+      if one.is_fixed { aids.say("This file can only be read") return }
+      if desk.server == .ended or desk.server == .none { starts_again(&model) }
+      model.pending_format = EditorWires.Asked(document = desk.now, version = text.version)
+      aids.say("Formatting…")
+    }
     save {
       if one.is_fixed { aids.say("This file can only be read") return }
       if desk.server != .ready { save(&model) return }
@@ -1343,6 +1700,39 @@ positional fn ask_form(model: &Model) {
   model.desk.ask(.format, "textDocument/formatting", 0, (w) {
     EditorWires.raw(&w, ",\"options\":{\"tabSize\":2,\"insertSpaces\":true}")
   })
+}
+
+// A click before the first keystroke must reach the formatter, and its edits undo together.
+example {
+  let model = stack(Model)
+  let do = stack(Requests.Wants(Event))
+  hear_show(model = &model, file = "/a.puck", text = "module  A\n", fixed = false, do = &do)
+  does(&model, .act(.format), "")
+  model.starts and model.pending_format != none
+  hear_up(model = &model, do = &do)
+  hear_body(&model, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{}}}", &do)
+  goes_on(&model)
+  model.pending_format == none and is_said(model, .server, "textDocument/formatting")
+  let answer = stack(Texts.Writer(to = stack([u8; 512])))
+  answer.write("{\"jsonrpc\":\"2.0\",\"id\":")
+  answer.write_number(sat(model.desk.wire.next_id - 1))
+  answer.write(",\"result\":[{\"range\":{\"start\":{\"line\":0,\"character\":6},\"end\":{\"line\":0,\"character\":8}},\"newText\":\" \"}]}")
+  hear_body(&model, answer.shortened(), &do)
+  model.desk.documents[0].text.shown() == "module A\n"
+  does(&model, .act(.undo), "")
+  model.desk.documents[0].text.shown() == "module  A\n"
+}
+
+example {
+  let model = stack(Model)
+  let do = stack(Requests.Wants(Event))
+  hear_show(model = &model, file = "/a.puck", text = "module A\n", fixed = false, do = &do)
+  does(&model, .act(.format), "")
+  hear_show(model = &model, file = "/b.puck", text = "module B\n", fixed = true, do = &do)
+  goes_on(&model)
+  model.pending_format == none
+  does(&model, .act(.format), "")
+  model.pending_format == none and model.aids.note.shown() == "This file can only be read"
 }
 
 positional fn save(model: &Model) {
@@ -1449,20 +1839,47 @@ positional fn take_pick(model: &Model, do: &Requests.Wants(Event)) {
   }
 }
 
+positional fn requested_line(answer: [u8], lines: u32) -> u32? {
+  let line = Texts.parse_u64(text = Texts.trimmed(answer)) else { return none }
+  if line < 1 or line > lines { return none }
+  return u32(line - 1)
+}
+
+example {
+  let model = stack(Model)
+  hear_show(
+    model = &model,
+    file = "/a.puck",
+    text = "module A\n// next",
+    fixed = false,
+    do = stack(Requests.Wants(Event)),
+  )
+  does(&model, .act(.line), "")
+  for invalid in stack(["", "0", "3", "2a", "18446744073709551616"]) {
+    does(&model, .answer, invalid)
+    does(&model, .send, "")
+    model.aids.question == .line and model.desk.documents[0].text.selection.caret == 0
+  }
+  does(&model, .answer, " 2 ")
+  does(&model, .send, "")
+  model.aids.question == .none and model.desk.documents[0].text.selection.caret == 9
+}
+
 positional fn send(model: &Model) {
   let aids = &model.aids
   let question = aids.question
-  aids.question = .none
-  model.focuses = wrap(model.focuses + 1)
-  let one = &shown(&model)[0] else { return }
+  let one = &shown(&model)[0] else { aids.question = .none return }
   let words = Texts.trimmed(aids.answer.shown())
   if question == .line {
-    let line = Texts.parse_u64(text = words) else { aids.say("This is no number of a line") return }
-    let own = one.text.line(u32(min(max(line, 1), one.text.line_count()) - 1))
+    let line = requested_line(words, one.text.line_count()) else { return }
+    let own = one.text.line(line)
     one.text.select(own.from, own.from)
     reveal(&model, 9)
-  } else if question == .rename {
-    if words == "" { return }
+  }
+  if words == "" { return }
+  aids.question = .none
+  model.focuses = wrap(model.focuses + 1)
+  if question == .rename {
     model.desk.ask(.rename, "textDocument/rename", aids.question_at, (w) {
       EditorWires.raw(&w, ",\"position\":")
       EditorWires.place(&w, model.desk.documents[model.desk.now % EditorDesks.most_documents].text, aids.question_at)
@@ -1729,6 +2146,26 @@ export fn says(event: Event, model: Model, say: fn(said: Said)) {
   if model.saves { say(said = Said(what = .saved, file = path)) }
   if model.gathers { say(said = Said(what = .gathers)) }
   if model.shows_file { say(said = Said(what = .shows, file = path)) }
+  if model.desk.problems_changed or model.shows_file {
+    let issues = stack(Texts.Writer(to = stack([u8; 65536])))
+    for k in 0..model.desk.problem_count {
+      let one = model.desk.problems[k]
+      if not model.desk.shows_problem(one) { continue }
+      issues.write(model.desk.path_of(one))
+      issues.write(":")
+      issues.write_number(u64(one.line) + 1)
+      issues.write(":")
+      issues.write_number(u64(one.unit) + 1)
+      issues.write(":")
+      issues.write(match one.grade { wrong { " error " } warning { " warning " } remark { " info " } })
+      issues.write(model.desk.problem_codes[k].shown())
+      issues.write(": ")
+      let words = model.desk.words_of(one)
+      issues.write(words[0..Texts.end_of_part(words, '\n')])
+      issues.write("\n")
+    }
+    say(said = Said(what = .diagnostics, file = path, text = issues.shortened()))
+  }
   if model.sets {
     let w = stack(Texts.Writer(to = stack([u8; 8192])))
     w.write(if model.desk.tries_on_save then "tries yes\n" else "tries no\n")
@@ -1764,7 +2201,8 @@ positional fn sheet_of(model: Model) -> Sheet {
   let rows = model.desk.documents[n].folds.rows(lines)
   var numbers: u32 = 3
   for most in stack([u32(1000), 10000]) { if lines >= most { numbers += 1 } }
-  let marks: u32 = if model.desk.block_count > 0 then 3 else 1
+  // The server sends the test buttons later. Keep the text under the pointer when they arrive.
+  let marks: u32 = 3
   return Sheet(
     n = n,
     marks = marks,
@@ -1776,6 +2214,14 @@ positional fn sheet_of(model: Model) -> Sheet {
     end = min(sat(sat(model.top + model.lines) + model.lines / 2 + 2), rows),
     wide = widest(model, n),
   )
+}
+
+example {
+  let model = stack(Model)
+  let before = sheet_of(model)
+  model.desk.block_count = 1
+  let after = sheet_of(model)
+  before.gutter == after.gutter and before.marks == after.marks
 }
 
 export fn view(ui: &Parts.Ui(Class, Event, nodes, bytes), model: Model) {
@@ -1837,7 +2283,7 @@ positional fn touch_button(ui: &Parts.Ui(Class, Event, nodes, bytes), text: [u8]
 positional fn widest(model: Model, n: u32 in 0..EditorDesks.most_documents) -> u32 {
   var most: u32 = 0
   for k in 0..model.desk.documents[n].text.line_count() { most = max(most, model.desk.documents[n].text.line(k).bytes) }
-  if Texts.find(text = model.desk.documents[n].text.shown(), part = "\t") == none { return most }
+  if model.desk.documents[n].text.tabs == 0 { return most }
   for k in 0..model.desk.documents[n].text.line_count() {
     most = max(most, EditorPictures.columns_of(model.desk.documents[n].text.line_text(k)))
   }
@@ -1885,6 +2331,18 @@ positional fn show_sheet(ui: &Parts.Ui(Class, Event, nodes, bytes), model: Model
       Parts.Cells(column = sat(i32(model.left)), line = sat(i32(model.look_row)), columns = 1, lines = model.lines),
     )
     ui.show_by(model.looks)
+    // The pointer may be far from the caret. Mark the word that the card's actions will use.
+    if model.aids.has_card and not model.aids.is_offering and not model.aids.has_signature {
+      let span = model.aids.card_span
+      let word = model.desk.documents[of.n].text.bytes_of(span)
+      if word != "" {
+        var where_at = cell_of(model, of, span.from)
+        where_at.columns = EditorPictures.columns_of(word)
+        where_at.lines = 1
+        ui.group(.same, () { })
+        ui.place_on(.at, where_at)
+      }
+    }
     show_lines(&ui, model, of)
   })
   ui.place_on(.large, Parts.Cells(columns = 1, lines = of.rows))
@@ -1977,7 +2435,11 @@ positional fn show_area(ui: &Parts.Ui(Class, Event, nodes, bytes), model: Model,
   )
   if model.desk.documents[n].folds.count == 0 {
     let all = model.desk.documents[n].text.shown()
-    ui.area(.area, .typed, Parts.Field(value = all, entry = .code, label = label.shortened(), selection = now))
+    ui.area(
+      .area,
+      .typed,
+      Parts.Field(value = all, entry = .code, name = "source", label = label.shortened(), selection = now),
+    )
   } else {
     show_folded(&ui, model, n, label.shortened(), now)
   }
@@ -2014,7 +2476,7 @@ positional fn show_area(ui: &Parts.Ui(Class, Event, nodes, bytes), model: Model,
     ui.on_key(.tab, .act(.tab))
   }
   let is_open = model.aids.is_offering or model.aids.has_signature or model.aids.has_card
-  if is_open {
+  if is_open or model.aids.hover_at != none or model.aids.hover_id != none {
     ui.on_key(.escape, .offer_close)
   } else if model.desk.other_count > 0 {
     ui.on_key(.escape, .drop_carets)
@@ -2040,7 +2502,7 @@ positional fn show_folded(
 ) {
   let room = stack([u8; EditorTexts.most_bytes])
   let all = EditorFolds.write(model.desk.documents[n].folds, model.desk.documents[n].text, &room)
-  ui.area(.area, .typed, Parts.Field(value = all, entry = .code, label = label, selection = now))
+  ui.area(.area, .typed, Parts.Field(value = all, entry = .code, name = "source", label = label, selection = now))
 }
 
 // ---- The picture of the whole text
@@ -2278,16 +2740,19 @@ positional fn beside(
   let above = above_of(model, cell)
   let below = below_of(model, cell)
   let is_above = if prefers_above then above >= lines or above > below else below < lines and above > below
-  let wide = min(columns, max(model.columns, 12) - 2)
+  ui.place_on(if is_above then .above else .at, popup_cells(model, cell, columns, 0, is_above))
+}
+
+// A zero height lets the content choose. Leave a column along each edge of the visible text.
+positional fn popup_cells(model: Model, cell: Parts.Cells, columns: u32, lines: u32, is_above: bool) -> Parts.Cells {
+  let wide = min(columns, max(model.columns, 3) - 2)
   let edge = i64(model.left) + model.columns - wide - 1
-  let column = max(min(i64(cell.column), edge), i64(model.left) + 1)
-  ui.place_on(
-    if is_above then .above else .at,
-    Parts.Cells(
-      column = sat(i32(column)),
-      line = sat(i32(if is_above then i64(cell.line) else cell.line + 1)),
-      columns = wide,
-    ),
+  let column = clamp(i64(cell.column), i64(model.left) + 1, max(edge, i64(model.left) + 1))
+  return Parts.Cells(
+    column = sat(i32(column)),
+    line = sat(i32(if is_above then i64(cell.line) else cell.line + 1)),
+    columns = wide,
+    lines = lines,
   )
 }
 
@@ -2304,8 +2769,8 @@ positional fn is_tight(model: Model, cell: Parts.Cells, lines: u32) -> bool {
 positional fn show_popups(ui: &Parts.Ui(Class, Event, nodes, bytes), model: Model, of: Sheet, here: Parts.Cells) {
   if model.aids.is_offering { show_offers(&ui, model, of) }
   if model.aids.has_signature {
-    let wide = widest_line([model.aids.signature.shown(), model.aids.signature_says.shown()])
-    let lines = lines_of([model.aids.signature.shown(), model.aids.signature_says.shown()], wide)
+    let wide = min(72, widest_line([model.aids.signature.shown(), model.aids.signature_says.shown()]))
+    let lines = min(14, lines_of([model.aids.signature.shown(), model.aids.signature_says.shown()], wide))
     beside(&ui, model, of, here, wide, lines, true, () {
       ui.group(if is_tight(model, here, lines) then Class.small_card else Class.card, () {
         let all = model.aids.signature.shown()
@@ -2324,16 +2789,191 @@ positional fn show_popups(ui: &Parts.Ui(Class, Event, nodes, bytes), model: Mode
     })
   } else if model.aids.has_card and not model.aids.is_offering {
     let cell = cell_of(model, of, model.aids.card_span.from)
-    let wide = widest_line([model.aids.card.shown()])
-    let lines = lines_of([model.aids.card.shown()], wide)
-    beside(&ui, model, of, cell, wide, lines, true, () {
-      ui.group(
-        if is_tight(model, cell, lines) then Class.small_card else Class.card,
-        () { show_says(&ui, model.aids.card.shown()) },
-      )
-      ui.on(.point, .card_rested)
-    })
+    let info = info_of(model.aids.card.shown(), model.aids.card_open)
+    let box = info_box(model, cell, info)
+    let above = box.line == cell.line
+    let line = model.desk.documents[of.n].text.line_at(model.aids.card_span.from)
+    show_info(&ui, info, model.aids.card_grade, line, box.lines > 0 and box.lines < 7)
+    ui.on(.point, .card_rested)
+    ui.place_on(if above then .above else .at, box)
   }
+}
+
+struct Info {
+  origin: [u8] = ""
+  code: [u8] = ""
+  tail: [u8] = ""
+  notes: [u8] = ""
+  expands: bool = false
+  is_open: bool = false
+}
+
+// Past this height a declaration scrolls inside its card.
+const info_lines: u32 = 26
+
+// Measure the pane in text cells. Let short cards take their natural height so clicks just outside reach the text.
+// Keep a declaration on the same side when the user expands or collapses it.
+positional fn info_box(model: Model, cell: Parts.Cells, info: Info) -> Parts.Cells {
+  let across = widest_line([info.code, info.notes, info.origin])
+  let width = clamp(sat(across + 3), if info.expands then 92 else 52, 112)
+  let inner = max(16, sat(min(width, model.columns) - 8))
+  let bars: u32 = if info.code == "" then 2 else 4
+  let body = lines_of([info.code, info.notes], inner)
+  let wanted = body + bars
+  let above = above_of(model, cell)
+  let below = below_of(model, cell)
+  let up = above >= below or (not info.expands and above >= wanted)
+  let room = sat(u32(if up then above else below))
+  // Keep one line clear of the edge and at least a third of a tall pane visible.
+  let limit = max(1, min(sat(room - 1), model.lines - model.lines / 3))
+  let height = if wanted >= limit or body == info_lines then min(limit, wanted) else 0
+  return popup_cells(model, cell, width, height, up)
+}
+
+example {
+  let model = stack(Model)
+  let cell = Parts.Cells(column = 128, line = 20)
+  let block = Info(code = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt", expands = true)
+  model.lines = 52
+  model.columns = 140
+  let large = info_box(model, cell, block)
+  large.columns == 92 and large.lines == 0 and large.line == 21 and large.column == 47
+  model.lines = 43
+  info_box(model, cell, block).lines == 21
+  model.columns = 42
+  model.lines = 17
+  model.left = 95
+  model.top = 11
+  let small = info_box(model, cell, block)
+  small.columns == 40 and small.column == 96 and small.lines == 8 and small.line == 20
+  info_box(model, cell, Info(code = "a", expands = true)).line == small.line
+}
+
+// Hovers.put_goal puts the enclosing module in the fence, or the owning type just after it.
+// Keep an unfamiliar reply intact. In particular, a lone module is itself the declaration.
+positional fn info_of(words: [u8], is_open: bool) -> Info {
+  let fence = "```puck\n"
+  if not Texts.starts_with(text = words, front = fence) { return Info(notes = words) }
+  let body = words[length(fence)..] else ""
+  let end = Texts.find(text = body, part = "\n```") else { return Info(notes = words) }
+  var info = Info(code = body[0..end], notes = Texts.trimmed(body[end + 4..]), is_open = is_open)
+  let lines = stack(Texts.Cursor(rest = info.code))
+  let first = lines.read_line()
+  if lines.rest != "" and any(for prefix in stack(["module ", "world ", "interface ", "node "]) {
+        Texts.starts_with(text = first, front = prefix)
+      }) {
+    info.origin = first
+    info.code = lines.rest
+  } else if Texts.starts_with(text = info.notes, front = "of `") {
+    let notes = stack(Texts.Cursor(rest = info.notes))
+    let owner = notes.read_line()
+    if let name = Texts.without_end(text = owner[4..] else "", end = "`") {
+      info.origin = name
+      info.notes = Texts.trimmed(notes.rest)
+    }
+  }
+  let header = Texts.trimmed_end(info.code[0..Texts.end_of_part(info.code, '\n')])
+  let block = Texts.ends_with(text = header, end = "{") and Texts.ends_with(text = info.code, end = "}")
+  info.expands = block or Texts.count_of(info.code, "\n") >= 3
+  if info.expands and not is_open {
+    info.code = header
+    info.tail = if block then " \u{2026} }" else " \u{2026}"
+  }
+  return info
+}
+
+example {
+  let state = "```puck\nmodule Lantern\nstate {\n  /// A lamp.\n  item: u32 = 0\n}\n```\n\nThe lights."
+  let brief = info_of(state, false)
+  brief.origin == "module Lantern" and brief.code == "state {" and brief.tail == " \u{2026} }" and brief.expands
+  brief.notes == "The lights."
+  info_of(state, true).code == "state {\n  /// A lamp.\n  item: u32 = 0\n}"
+  let field = info_of("```puck\nitem: u32\n```\nof `Lantern.State`\n\nOne lamp.", false)
+  field.origin == "Lantern.State" and field.notes == "One lamp." and not field.expands
+  info_of("```puck\nmodule Lantern\n```", false).code == "module Lantern"
+  info_of("An issue", false).notes == "An issue"
+  info_of("```puck\nlet x", false).notes == "```puck\nlet x"
+}
+
+positional fn show_code(ui: &Parts.Ui(Class, Event, nodes, bytes), code: [u8], tail: [u8]) {
+  ui.passage(.info_code, () {
+    // A full declaration can be longer than the number of pieces in the view. Keep its text in that case.
+    if length(code) > EditorTints.most {
+      ui.words(code)
+    } else {
+      EditorPictures.fragment(code, (text, tint) {
+        if let class = tint_classes[tint] { ui.text(class, text) } else { ui.words(text) }
+      })
+    }
+    if tail != "" { ui.text(.comment, tail) }
+  })
+}
+
+positional fn show_info(
+  ui: &Parts.Ui(Class, Event, nodes, bytes),
+  info: Info,
+  grade: EditorPictures.Wave,
+  line: u32,
+  tight: bool,
+) {
+  ui.group(if tight then Class.info_small else Class.info, () {
+    ui.group(.info_top, () {
+      match grade {
+        wrong { ui.text(.info_error, "Error") }
+        warning { ui.text(.info_warning, "Warning") }
+        remark { ui.text(.info_origin, "Hint") }
+        none { ui.text(.info_origin, if info.origin != "" then info.origin else "Quick info") }
+      }
+      let place = stack(Texts.Writer(to = stack([u8; 32])))
+      place.write("Line ")
+      place.write_number(u64(line) + 1)
+      ui.text(none, place.shortened())
+      ui.press_button(.info_action, "\u{D7}", .offer_close, Parts.Press(label = "Close", tip = "Close (Esc)"))
+      ui.leave_focus()
+    })
+    ui.group(if tight then Class.info_short_body else Class.info_body, () {
+      if info.code != "" { show_code(&ui, info.code, info.tail) }
+      if info.notes != "" { show_says(&ui, info.notes) }
+    })
+    if grade == .none and info.code != "" {
+      ui.controls(.info_actions, "Symbol actions", () {
+        ui.press_button(.info_action, "Definition", .card_go(.definition), Parts.Press(tip = "Go to definition (F12)"))
+        ui.press_button(
+          .info_action,
+          "References",
+          .card_go(.references),
+          Parts.Press(tip = "Find references (Shift+F12)"),
+        )
+        if info.expands {
+          ui.press_button(
+            .info_action,
+            if info.is_open then "Show less" else "Show more",
+            .card_more,
+            Parts.Press(is_chosen = info.is_open),
+          )
+        }
+      })
+      ui.leave_focus()
+    }
+    ui.on_key(.escape, .offer_close)
+  })
+}
+
+example {
+  let ui = stack(Parts.Ui(Class, Event, nodes, bytes))
+  let info = info_of("```puck\nmodule Lantern\nstate {\n  n: u32 = 1\n}\n```\n\nThe lights.", false)
+  show_info(&ui, info, .none, 26, false)
+  not ui.short and not ui.misplaced
+  count(for i in 0..ui.count where ui.classes[i] == .keyword and ui.text_of(ui.parts[i].text) == "state") == 1
+  count(for i in 0..ui.count where ui.events[i] == .card_more) == 1
+  count(for i in 0..ui.count where ui.events[i] == .card_go(.definition)) == 1
+  count(for i in 0..ui.count where ui.events[i] == .card_go(.references)) == 1
+  let hint = stack(Parts.Ui(Class, Event, nodes, bytes))
+  show_info(&hint, Info(notes = "This value is always present"), .remark, 5, true)
+  not hint.short and not hint.misplaced
+  count(for i in 0..hint.count where hint.classes[i] == .info_origin
+      and hint.text_of(hint.parts[i].text) == "Hint") == 1
+  count(for i in 0..hint.count where hint.classes[i] == .info_actions) == 0
 }
 
 // How many columns a card with these words takes, so that it covers no more of the text than it has to.
@@ -2343,19 +2983,19 @@ positional fn widest_line(all: [[u8]]) -> u32 {
     let lines = stack(Texts.Cursor(rest = words))
     while lines.rest != "" bound 4096 { most = max(most, EditorPictures.columns_of(lines.read_part('\n'))) }
   }
-  return min(sat(most + 3), 72)
+  return sat(most + 3)
 }
 
 // How many lines of text a card of [wide] columns with these words covers, up to the most that it can be high.
-positional fn lines_of(all: [[u8]], wide: u32) -> u32 {
+positional fn lines_of(all: [[u8]], wide: u32) -> u32 in 0..=info_lines {
   var many: u32 = 2
   for words in all {
     let lines = stack(Texts.Cursor(rest = words))
-    while lines.rest != "" and many < 14 bound 4096 {
+    while lines.rest != "" and many < info_lines bound 4096 {
       many += 1 + EditorPictures.columns_of(lines.read_part('\n')) / max(wide, 16)
     }
   }
-  return min(many, 14)
+  return min(many, info_lines)
 }
 
 // The lines that the list covers, and those with what the server says of the chosen one.
@@ -2402,7 +3042,7 @@ positional fn show_says(ui: &Parts.Ui(Class, Event, nodes, bytes), text: [u8]) {
       // The first line names the language.
       let line = Texts.end_of_part(piece, '\n')
       let code = piece[line..]
-      ui.paragraph(.card_code, Texts.trimmed(if code == "" then piece else code))
+      show_code(&ui, Texts.trimmed(if code == "" then piece else code), "")
     } else if piece != "" {
       show_words(&ui, piece)
     }
@@ -2417,7 +3057,7 @@ positional fn show_words(ui: &Parts.Ui(Class, Event, nodes, bytes), text: [u8]) 
       let end = Texts.end_of_part(rest, '`')
       let piece = rest[0..end]
       rest = rest[end + 1..] else ""
-      if piece != "" { if is_code { ui.code(piece) } else { ui.words(piece) } }
+      if piece != "" { if is_code { ui.text(.info_word, piece) } else { ui.words(piece) } }
       is_code = not is_code
     }
   })
@@ -2487,20 +3127,30 @@ positional fn show_foot(ui: &Parts.Ui(Class, Event, nodes, bytes), model: Model)
       let was = model.desk.documents[n].text.selection
       let line = model.desk.documents[n].text.line_at(was.caret)
       let front = model.desk.documents[n].text.shown()[model.desk.documents[n].text.line(line).from..was.caret] else ""
-      w.write("Line ")
+      w.write("Ln ")
       w.write_number(u64(line) + 1)
-      w.write(", column ")
+      w.write(", Col ")
       w.write_number(sat(Utf16.units_of(front) + 1))
       if model.desk.other_count > 0 {
         w.write(", ")
         w.write_number(model.desk.other_count + 1)
         w.write(" carets")
       }
-      ui.press_button(.button, w.shortened(), .act(.line), Parts.Press(tip = "Go to a line"))
+      ui.press_button(.status_action, w.shortened(), .act(.line), Parts.Press(tip = "Go to a line"))
+      if not model.desk.documents[n].is_fixed {
+        ui.press_button(
+          .status_action,
+          "Format",
+          .act(.format),
+          Parts.Press(label = "Format Document", tip = "Format Document with Puck (Shift+Alt+F)"),
+        )
+        ui.leave_focus()
+      }
     }
     var wrong: u32 = 0
     var others: u32 = 0
     for k in 0..model.desk.problem_count {
+      if not model.desk.shows_problem(model.desk.problems[k]) { continue }
       if model.desk.problems[k].grade == .wrong { wrong += 1 } else { others += 1 }
     }
     w.clear()
@@ -2508,14 +3158,20 @@ positional fn show_foot(ui: &Parts.Ui(Class, Event, nodes, bytes), model: Model)
     if wrong > 0 and others > 0 { w.write(", ") }
     if others > 0 { w.write_number(others) w.write(if others == 1 then " note" else " notes") }
     if wrong > 0 or others > 0 {
-      let class: Class = if wrong > 0 then .wrong_button else .button
+      let class: Class = if wrong > 0 then .wrong_button else .status_action
       ui.press_button(class, w.shortened(), .act(.problems), Parts.Press(tip = "Show all problems"))
     }
     ui.status(.news, model.aids.note.shown())
     match model.desk.server {
       none { }
       starts { ui.status(.note, "The language server starts") }
-      ready { ui.status(.note, if model.aids.work.count > 0 then model.aids.work.shown() else "Ready") }
+      ready {
+        if model.aids.work.count > 0 {
+          ui.status(.note, model.aids.work.shown())
+        } else {
+          ui.status(.ready, "\u{2713} Ready")
+        }
+      }
       ended { ui.button(.wrong_button, "Start the language server", .act(.restart)) }
     }
   })
@@ -2523,7 +3179,7 @@ positional fn show_foot(ui: &Parts.Ui(Class, Event, nodes, bytes), model: Model)
 
 const pick_titles: [[u8]; EditorAids.Pick] = [
   none = "",
-  commands = "All commands",
+  commands = "Command palette",
   symbols = "Names in this file",
   places = "Where the name is used",
   all_symbols = "Names in all files",
@@ -2533,17 +3189,35 @@ const pick_titles: [[u8]; EditorAids.Pick] = [
   found = "Find in all files",
 ]
 
+positional fn panel_title(ui: &Parts.Ui(Class, Event, nodes, bytes), title: [u8], detail: [u8]) {
+  ui.group(.pick_head, () {
+    ui.heading(.title, 2, title)
+    ui.text(.news, detail)
+    ui.press_button(.pick_close, "×", .close, Parts.Press(label = "Close", tip = "Close (Esc)"))
+  })
+}
+
 positional fn show_pick(ui: &Parts.Ui(Class, Event, nodes, bytes), model: Model) {
   let title = pick_titles[model.aids.pick]
-  ui.dialog(.dialog, title, .close, () {
+  ui.dialog(.palette, title, .close, () {
     ui.group(.form, () {
-      ui.text(.title, title)
+      let problems = model.aids.pick == .problems
+      let commands = model.aids.pick == .commands
+      let count = stack(Texts.Writer(to = stack([u8; 32])))
+      if model.aids.pick != .found {
+        count.write_number(model.aids.rows.matches)
+        count.write(if model.aids.rows.matches == 1 then " result" else " results")
+      }
+      panel_title(&ui, title, count.shortened())
       ui.field(
-        .input,
+        .prompt,
         .query,
         Parts.Field(
           value = model.aids.query.shown(),
-          hint = if model.aids.pick == .found then "Find" else "Type to choose",
+          hint = if model.aids.pick == .found then "Find"
+              else if commands then "Search commands…"
+              else if problems then "Filter by message…"
+              else "Type to filter…",
           label = title,
           is_first = true,
         ),
@@ -2552,24 +3226,44 @@ positional fn show_pick(ui: &Parts.Ui(Class, Event, nodes, bytes), model: Model)
       ui.on_key(.down, .pick_down)
       ui.on_key(.enter, .pick_take)
       if model.aids.pick == .found { show_gatherer(&ui, model) }
+      let rows = if problems then Class.issue_rows else Class.rows
       if model.aids.rows.shown_count == 0 {
-        if model.aids.pick != .found { ui.paragraph(.note, "Nothing matches") }
+        if model.aids.pick != .found {
+          ui.group(rows, () { ui.paragraph(.note, "No matches. Try a shorter search.") })
+        }
       } else {
-        ui.offers(.rows, title, () {
+        ui.offers(rows, title, () {
           for k in 0..model.aids.rows.shown_count {
             let row = model.aids.rows.shown_row(k) else { break }
             ui.offer(
-              .offer,
+              if problems then Class.issue else Class.choice,
               model.aids.rows.shown[k] % EditorAids.most_rows + 1,
               .pick(k),
               k == model.aids.rows.chosen,
               () {
+                if problems {
+                  ui.group(.issue_meta, () {
+                    if row.sort == u8(EditorDesks.Grade.wrong) {
+                      ui.text(.issue_error, "Error")
+                    } else if row.sort == u8(EditorDesks.Grade.warning) {
+                      ui.text(.issue_warning, "Warning")
+                    } else {
+                      ui.text(.issue_note, "Note")
+                    }
+                    ui.text(.issue_location, model.aids.rows.text(row.detail))
+                  })
+                }
                 if model.aids.pick == .found {
                   show_found(&ui, model.aids.rows.text(row.label), row.sort)
                 } else {
                   ui.text(none, model.aids.rows.text(row.label))
                 }
-                ui.text(.offer_detail, model.aids.rows.text(row.detail))
+                let detail = model.aids.rows.text(row.detail)
+                if commands {
+                  if detail != "" { ui.text(.news, "") ui.text(.shortcut, detail) }
+                } else if not problems {
+                  ui.text(.offer_detail, detail)
+                }
               },
             )
           }
@@ -2579,9 +3273,33 @@ positional fn show_pick(ui: &Parts.Ui(Class, Event, nodes, bytes), model: Model)
       if model.aids.rows.matches > model.aids.rows.shown_count or model.aids.rows.is_short {
         ui.paragraph(.note, "There are more. Type to find them")
       }
-      if model.aids.pick == .commands { ui.paragraph(.note, "On a Mac, use the \u{2318} key for Ctrl.") }
+      if commands or model.aids.pick == .files or problems {
+        ui.group(.pick_foot, () {
+          ui.text(.shortcut, "\u{2191}\u{2193}")
+          ui.text(.guidance, "Move")
+          ui.text(.shortcut, "Enter")
+          ui.text(.guidance, if problems then "Go to" else "Select")
+          ui.text(.shortcut, "Esc")
+          ui.text(.guidance, "Close")
+        })
+      }
     })
   })
+}
+
+example {
+  let model = stack(Model)
+  model.desk.add_problem("/other.puck", "Missing name", EditorDesks.Problem(line = 2, unit = 4))
+  model.desk.add_problem("/here.puck", "Unused name", EditorDesks.Problem(line = 6, unit = 3, grade = .remark))
+  EditorAids.list_problems(&model.desk, &model.aids)
+  does(&model, .query, "Unused")
+  let ui = stack(Parts.Ui(Class, Event, nodes, bytes))
+  show_pick(&ui, model)
+  not ui.short and not ui.misplaced
+  count(for i in 0..ui.count where ui.classes[i] == .issue) == 1
+  count(for i in 0..ui.count where ui.classes[i] == .issue_note) == 1
+  count(for i in 0..ui.count where ui.classes[i] == .issue_location
+      and ui.text_of(ui.parts[i].text) == "here.puck:7:4") == 1
 }
 
 // How the editor looks, what came of it, and what to put instead.
@@ -2638,19 +3356,41 @@ positional fn show_found(ui: &Parts.Ui(Class, Event, nodes, bytes), words: [u8],
 positional fn show_question(ui: &Parts.Ui(Class, Event, nodes, bytes), model: Model) {
   let is_line = model.aids.question == .line
   let title = if is_line then "Go to a line" else "Rename everywhere"
+  let n = model.desk.now % EditorDesks.most_documents
+  let lines = model.desk.documents[n].text.line_count()
+  let answer = model.aids.answer.shown()
+  let invalid = if is_line then requested_line(answer, lines) == none else Texts.trimmed(answer) == ""
   ui.dialog(.dialog, title, .close, () {
     ui.form(.form, "", .send, () {
-      ui.text(.title, title)
-      ui.field(
-        .input,
-        .answer,
-        Parts.Field(
-          value = model.aids.answer.shown(),
-          label = if is_line then "The number of the line" else "The new name",
-          is_first = true,
-        ),
-      )
-      ui.send(.button, if is_line then "Go" else "Rename")
+      panel_title(&ui, title, Texts.last_part(model.desk.documents[n].path.shown(), '/'))
+      ui.group(.pick_head, () {
+        ui.field(
+          .prompt,
+          .answer,
+          Parts.Field(
+            value = answer,
+            entry = if is_line then Parts.Entry.number else Parts.Entry.text,
+            hint = if is_line then "Line number" else "New name",
+            label = if is_line then "Line number" else "New name",
+            is_first = true,
+          ),
+        )
+        ui.press_send(.submit, if is_line then "Go" else "Rename", Parts.Press(is_disabled = invalid))
+      })
+      if is_line {
+        let detail = stack(Texts.Writer(to = stack([u8; 96])))
+        let wrong = invalid and answer != ""
+        if wrong {
+          detail.write("Enter a line from 1 to ")
+        } else {
+          detail.write("Current line ")
+          detail.write_number(u64(model.desk.documents[n].text.line_at(model.desk.documents[n].text.selection.caret))
+              + 1)
+          detail.write(" of ")
+        }
+        detail.write_number(lines)
+        ui.status(if wrong then Class.invalid else Class.guidance, detail.shortened())
+      }
     })
   })
 }

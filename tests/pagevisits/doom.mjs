@@ -41,7 +41,7 @@ mkdirSync(pictures, { recursive: true });
 
 // ---- The native run
 
-const source = fileURLToPath(new URL('../../src/temp/pc/000', import.meta.url));
+const source = fileURLToPath(new URL('../../worlds/doom', import.meta.url));
 // Plays [words] for [ticks], and returns the lines of `states`, the whole state as text, and what the ticks took.
 const run_natively = (name, words, ticks) => {
   const states = join(scratch, `${name}.txt`), out = join(scratch, name);
@@ -188,7 +188,7 @@ const by_name = async () => {
   let asked = '';
   for (let k = 0; k < 100 && !asked; k++, await sleep(100)) asked = await question();
   if (!asked) await picture('by-name');
-  holds(`the address ?play=doom opens Doom${asked ? '' : `: it asks for nothing, see by-name.png`}`, asked.startsWith('doom takes'));
+  holds(`the address ?play=doom opens Doom${asked ? '' : `: it asks for nothing, see by-name.png`}`, asked.includes('World data') && asked.includes('doom'));
 };
 
 // The words of a link are offered, and the data that the browser keeps stays.
